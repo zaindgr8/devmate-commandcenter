@@ -755,13 +755,11 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
     const td = state.days[todayKey];
     if (!td) return;
 
-    // Compute next day key
-    const nextDate = new Date(todayKey + "T12:00:00");
-    nextDate.setDate(nextDate.getDate() + 1);
-    const nYear = nextDate.getFullYear();
-    const nMonth = String(nextDate.getMonth() + 1).padStart(2, "0");
-    const nDay = String(nextDate.getDate()).padStart(2, "0");
-    const nextKey = `${nYear}-${nMonth}-${nDay}`;
+    // Target date logic:
+    // If we are looking at a past day, carry forward directly to today (current date).
+    // If we are already on today (or ahead), carry forward to tomorrow.
+    const realToday = getToday();
+    const targetKey = todayKey < realToday ? realToday : shiftDate(todayKey, 1);
 
     const prefix = "carried_" + Date.now() + "_";
 
@@ -876,7 +874,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
           carriedNotes.push({
             ...note,
             id: prefix + note.id,
-            date: nextKey,
+            date: targetKey,
             status: "not_started" as Status,
             chips: resetChips,
             content: newText,
@@ -900,7 +898,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
           carriedNotes.push({
             ...note,
             id: prefix + note.id,
-            date: nextKey,
+            date: targetKey,
             status: "not_started" as Status,
           });
         } else {
@@ -936,8 +934,8 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
       return;
     }
 
-    // 5. Merge into next day's subTasks preserving sections and grouping
-    const existingNext = state.days[nextKey] || createDayData(nextKey);
+    // 5. Merge into target day's subTasks preserving sections and grouping
+    const existingNext = state.days[targetKey] || createDayData(targetKey);
     const existingNextSubs = existingNext.subTasks || [];
 
     const newNextSubTasks: SubTask[] = [];
@@ -1041,11 +1039,11 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
     save(
       {
         ...state,
-        days: { ...state.days, [todayKey]: updatedToday, [nextKey]: updatedNext },
-        currentDate: nextKey,
+        days: { ...state.days, [todayKey]: updatedToday, [targetKey]: updatedNext },
+        currentDate: realToday,
       },
       false,
-      `Moved ${movedCount} unfinished item${movedCount === 1 ? "" : "s"} to ${fmtShortDate(nextKey)}`
+      `Moved ${movedCount} unfinished item${movedCount === 1 ? "" : "s"} to ${targetKey === realToday ? "today" : fmtShortDate(targetKey)}`
     );
   };
   // setDay: used for text edits, chip adds, etc. — no streak recalc
@@ -2164,6 +2162,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
 
                   {/* ─── Daily Task Todos ─── */}
                   <DailyTodos
+                    isPast={state.currentDate < getToday()}
                     subTasks={day.subTasks as any}
                     managerNotes={day.managerNotes as any}
                     pendingMeetingsCount={
@@ -5660,6 +5659,7 @@ function parseTaskChip(input: string): TaskChip {
 /* ─── Daily Todos ─── */
 
 function DailyTodos({
+  isPast,
   subTasks,
   managerNotes,
   pendingMeetingsCount,
@@ -5723,6 +5723,7 @@ function DailyTodos({
   setMNote: (v: string) => void;
   projects: Project[];
   employees: Employee[];
+  isPast?: boolean;
 }) {
   const [todoTab, setTodoTab] = useState<"daily" | "manager">("daily");
   const [notesFor, setNotesFor] = useState<{ id: string; title: string } | null>(null);
@@ -5976,7 +5977,7 @@ function DailyTodos({
         {pendingCount > 0 && (
           <button
             onClick={onDoneForToday}
-            title={`Carry ${pendingCount} pending item${pendingCount > 1 ? 's' : ''} to tomorrow`}
+            title={`Carry ${pendingCount} pending item${pendingCount > 1 ? 's' : ''} to ${isPast ? 'today' : 'tomorrow'}`}
             style={{
               display: "inline-flex", alignItems: "center", gap: 6,
               padding: "6px 14px", borderRadius: 8, marginBottom: 6,
