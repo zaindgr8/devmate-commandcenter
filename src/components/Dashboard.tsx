@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   LayoutDashboard, Target, Calendar, LogOut, ChevronLeft, ChevronRight,
-  Plus, Star, Flame, CheckCircle2, Undo2, CalendarCheck, Circle, Loader2, Trash2, MessageSquare, Moon, Smartphone, Archive, Download, ExternalLink, Image as ImageIcon, Banknote, Folders, Users, Clock, ChevronDown, ChevronUp, X, Pencil, MapPin, Tag, Filter, Repeat, ArrowRight, Layers, Flag, GripVertical, StickyNote, TrendingUp, ArrowUp
+  Plus, Star, Flame, CheckCircle2, Undo2, CalendarCheck, Circle, Loader2, Trash2, MessageSquare, Moon, Smartphone, Archive, Download, ExternalLink, Image as ImageIcon, Banknote, Folders, Users, Clock, ChevronDown, ChevronUp, X, Pencil, MapPin, Tag, Filter, Repeat, ArrowRight, Layers, Flag, GripVertical, StickyNote, TrendingUp
 } from "lucide-react";
 import { to12h } from "@/lib/stateUtils";
 import { loadState, saveState, createDayData, logout, calculateStreaks, getToday, STATE_CONFLICT_EVENT, STATE_REFRESHED_EVENT } from "@/lib/store";
@@ -17,9 +17,8 @@ import ContentCreationPanel from "./ContentCreationPanel";
 import ProjectsPanel from "./ProjectsPanel";
 import EmployeesPanel from "./EmployeesPanel";
 import ProgressPanel from "./ProgressPanel";
-import TodayCard from "./TodayCard";
 import StatusCircle from "./StatusCircle";
-import { carryDay, daysWaiting, laterGroups, OLD_AFTER_DAYS, picksFor, rollOver, rowSince, setPicked, type Pick } from "@/lib/today";
+import { carryDay, rollOver } from "@/lib/carry";
 import { logGoals } from "@/lib/progress";
 
 const SCYCLE: Status[] = ["not_started", "doing", "done"];
@@ -575,9 +574,6 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
     .trim() || "Zain";
 
   const [state, setState] = useState<AppState | null>(null);
-  // The bar at the very top already shows the current block, so the full timeline stays closed until wanted.
-  const [timelineOpen, setTimelineOpen] = useState(() => typeof window !== "undefined" && localStorage.getItem("devmate_timeline_open") === "1");
-  const toggleTimeline = () => setTimelineOpen((v) => { try { localStorage.setItem("devmate_timeline_open", v ? "0" : "1"); } catch {} return !v; });
   const [tab, setTab] = useState<"tasks" | "goals" | "apptracker" | "content" | "history" | "projects" | "employees" | "progress">("tasks");
   const [mNote, setMNote] = useState("");
   const [draggedGoal, setDraggedGoal] = useState<string | null>(null);
@@ -1504,25 +1500,6 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
 
   // Past days are a record of what happened, so they keep the plain list.
   const planning = state.currentDate >= getToday();
-  const picks = planning ? picksFor(day, state.currentDate) : [];
-  const pick = (rowId: string, chipIdx: number, on: boolean) => {
-    try { const next = setPicked(day, state.currentDate, rowId, chipIdx, on); setDay(() => next); }
-    catch (e) { showToast((e as Error).message); }
-  };
-  const cyclePick = (p: Pick) => {
-    const turn = (x: Status) => SCYCLE[(SCYCLE.indexOf(x) + 1) % 3];
-    setDay((d) => ({ ...d, subTasks: d.subTasks.map((t) => t.id !== p.rowId ? t : p.chipIdx < 0 ? { ...t, status: turn(t.status) } : { ...t, chips: t.chips!.map((c, i) => i === p.chipIdx ? { ...c, status: turn(c.status) } : c) }) }));
-  };
-
-  const editPick = (p: Pick, chip: (c: TaskChip) => TaskChip, row: (t: SubTask) => SubTask) => setDay((d) => ({ ...d, subTasks: d.subTasks.map((t) => {
-    if (t.id !== p.rowId) return t;
-    if (p.chipIdx < 0) return row(t);
-    const chips = t.chips!.map((c, i) => (i === p.chipIdx ? chip(c) : c));
-    return { ...t, chips, text: chips.map((c) => c.text).join(", ") };
-  }) }));
-  const renamePick = (p: Pick, text: string) => editPick(p, (c) => ({ ...c, text }), (t) => ({ ...t, text }));
-  const cyclePickSub = (p: Pick, i: number) => editPick(p, (c) => ({ ...c, subtasks: c.subtasks?.map((x, k) => (k === i ? { ...x, status: SCYCLE[(SCYCLE.indexOf(x.status || "not_started") + 1) % 3] } : x)) }), (t) => t);
-
   const grouped = day.mainTasks.reduce((a, t) => { (a[t.category] ??= []).push(t); return a; }, {} as Record<string, MainTask[]>);
 
   // ─── Styles ───
@@ -1650,13 +1627,222 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
 
 
 
-                  {planning && <TodayCard picks={picks} label={isToday ? "Today" : `Plan for ${fmtShortDate(state.currentDate)}`} onCycle={cyclePick} onSendBack={(p) => pick(p.rowId, p.chipIdx, false)} onRename={renamePick} onCycleSub={cyclePickSub} />}
+                  <div style={{ marginBottom: 24 }}>
+                    <style>{`
+                  .no-scrollbar::-webkit-scrollbar {
+                    display: none;
+                  }
+                  .no-scrollbar {
+                    -ms-overflow-style: none;
+                    scrollbar-width: none;
+                  }
+                `}</style>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button
+                          onClick={() => scrollToSlide("timeline")}
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            letterSpacing: 1,
+                            color: activeSlide === "timeline" ? "#2563EB" : "#A8A29E",
+                            background: activeSlide === "timeline" ? "#EFF6FF" : "transparent",
+                            border: "none",
+                            padding: "4px 10px",
+                            borderRadius: 8,
+                            cursor: "pointer",
+                            transition: "all 0.15s"
+                          }}
+                        >
+                          Day Timeline
+                        </button>
+                        <button
+                          onClick={() => scrollToSlide("tables")}
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            letterSpacing: 1,
+                            color: activeSlide === "tables" ? "#2563EB" : "#A8A29E",
+                            background: activeSlide === "tables" ? "#EFF6FF" : "transparent",
+                            border: "none",
+                            padding: "4px 10px",
+                            borderRadius: 8,
+                            cursor: "pointer",
+                            transition: "all 0.15s"
+                          }}
+                        >
+                          Edit Timeline
+                        </button>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        {/* Dots indicator */}
+                        <div style={{ display: "flex", gap: 4, marginRight: 8 }}>
+                          <div
+                            onClick={() => scrollToSlide("timeline")}
+                            style={{
+                              width: 6,
+                              height: 6,
+                              borderRadius: "50%",
+                              background: activeSlide === "timeline" ? "#2563EB" : "#E7E5E4",
+                              cursor: "pointer",
+                              transition: "all 0.15s"
+                            }}
+                          />
+                          <div
+                            onClick={() => scrollToSlide("tables")}
+                            style={{
+                              width: 6,
+                              height: 6,
+                              borderRadius: "50%",
+                              background: activeSlide === "tables" ? "#2563EB" : "#E7E5E4",
+                              cursor: "pointer",
+                              transition: "all 0.15s"
+                            }}
+                          />
+                        </div>
+                        {/* Arrow button */}
+                        <button
+                          onClick={() => scrollToSlide(activeSlide === "timeline" ? "tables" : "timeline")}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: 26,
+                            height: 26,
+                            borderRadius: "50%",
+                            border: "1px solid #F0EEEC",
+                            background: "#fff",
+                            color: "#78716C",
+                            cursor: "pointer",
+                            boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
+                            transition: "all 0.15s"
+                          }}
+                          onMouseEnter={(e) => e.currentTarget.style.background = "#F9FAFB"}
+                          onMouseLeave={(e) => e.currentTarget.style.background = "#fff"}
+                        >
+                          {activeSlide === "timeline" ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Viewport container */}
+                    <div
+                      ref={scrollRef}
+                      onScroll={handleScroll}
+                      className="no-scrollbar"
+                      style={{
+                        display: "flex",
+                        overflowX: "auto",
+                        scrollSnapType: "x mandatory",
+                        gap: 20,
+                        width: "100%",
+                        height: viewportHeight,
+                        transition: "height 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
+                        borderRadius: 12
+                      }}
+                    >
+                      {/* Slide 1: Timeline */}
+                      <div ref={timelineRef} style={{ flex: "0 0 100%", width: "100%", scrollSnapAlign: "start", height: "fit-content" }}>
+                        <TimelineView tasks={day.mainTasks} onTaskClick={cycleMain} />
+                      </div>
+
+                      {/* Slide 2: Task Tables */}
+                      <div ref={tablesRef} style={{ flex: "0 0 100%", width: "100%", scrollSnapAlign: "start", height: "fit-content", display: "flex", flexDirection: "column", gap: 16 }}>
+                        {(["Mandatory", "Company", "Misc"] as const).map((cat) => {
+                          const tasks = grouped[cat];
+                          if (!tasks) return null;
+                          return (
+                            <div key={cat}>
+                              <input
+                                value={(state.categoryLabels || {})[cat] || CATLABEL[cat]}
+                                onChange={(e) => setCategoryLabel(cat, e.target.value)}
+                                style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E", marginBottom: 8, background: "transparent", border: "none", outline: "none", width: "100%", padding: 0 }}
+                              />
+
+                              <div style={{ ...card, overflow: "hidden" }}>
+                                <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 16, padding: "8px 16px", background: "#F9FAFB", borderBottom: "1px solid #F0EEEC" }}>
+                                  {["Status", "Task", "Time", ""].map((h, idx) => (
+                                    <span key={idx} style={{ fontSize: 9, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E" }}>{h}</span>
+                                  ))}
+                                </div>
+
+                                {tasks.map((task, i) => {
+                                  const last = i === tasks.length - 1;
+
+                                  return (
+                                    <div key={task.id}>
+                                      {/* Row */}
+                                      <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 16, alignItems: "center", padding: "10px 16px", borderBottom: last ? "none" : "1px solid #F0EEEC" }}>
+                                        {/* Status */}
+                                        <div>
+                                          {task.name.toLowerCase() === "sleep" ? (
+                                            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 10px", borderRadius: 14, fontSize: 11, fontWeight: 600, background: "#F5F5F4", color: "#A8A29E" }}>
+                                              Routine
+                                            </span>
+                                          ) : (
+                                            <button onClick={() => cycleMain(task.id)}
+                                              style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 10px", borderRadius: 14, fontSize: 11, fontWeight: 600, background: SCOLOR[task.status].bg, color: SCOLOR[task.status].fg, transition: "all 0.15s" }}>
+                                              {task.status === "done" ? <CheckCircle2 size={12} /> : task.status === "doing" ? <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#D97706" }} /> : <Circle size={12} />}
+                                              {SLABEL[task.status]}
+                                            </button>
+                                          )}
+                                        </div>
+                                        {/* Name */}
+                                        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                                          <input
+                                            value={task.name}
+                                            onChange={(e) => setMainName(task.id, e.target.value)}
+                                            style={{
+                                              fontSize: 13, fontWeight: 500, color: "#1C1917",
+                                              width: "100%", border: "none", background: "none", padding: "2px 4px",
+                                              borderRadius: 4, outline: "none"
+                                            }}
+                                            onFocus={(e) => (e.target.style.background = "#F3F4F6")}
+                                            onBlur={(e) => (e.target.style.background = "none")}
+                                          />
+                                          {/* Streak badge — Sleep/Workout only */}
+                                          {(task.id === "sleep" || task.id === "workout") && (state.streaks?.[task.id] ?? 0) > 0 && (
+                                            <span title={`${state.streaks[task.id]}-day streak`} style={{ display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0, fontSize: 10, fontWeight: 700, padding: "2px 6px", borderRadius: 10, background: "#FFF7ED", color: "#EA580C" }}>
+                                              <Flame size={11} /> {state.streaks[task.id]}
+                                            </span>
+                                          )}
+                                        </div>
+                                        {/* Time */}
+                                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                          <input type="time" value={task.from} onChange={(e) => setTime(task.id, "from", e.target.value)} style={{ ...inp, minWidth: 90 }} />
+                                          <span style={{ fontSize: 10, color: "#A8A29E" }}>–</span>
+                                          <input type="time" value={task.to} onChange={(e) => setTime(task.id, "to", e.target.value)} style={{ ...inp, minWidth: 90 }} />
+                                        </div>
+                                        {/* Actions */}
+                                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                                          <button onClick={() => delMain(task.id)} style={{ padding: 4, borderRadius: 6, opacity: 0.5, transition: "opacity 0.15s", cursor: "pointer" }}
+                                            onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")} onMouseLeave={(e) => (e.currentTarget.style.opacity = "0.5")}>
+                                            <Trash2 size={13} color="#EF4444" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                                <div style={{ padding: "8px 16px", borderTop: "1px solid #F0EEEC", background: "#FAFAF9" }}>
+                                  <button onClick={() => addMain(cat)} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 600, color: "#2563EB", cursor: "pointer" }}>
+                                    <Plus size={12} /> Add Task
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
 
                   {/* ─── Daily Task Todos ─── */}
                   <DailyTodos
                     isPast={!planning}
                     viewDate={state.currentDate}
-                    onPick={(id, idx) => pick(id, idx, true)}
                     subTasks={day.subTasks as any}
                     managerNotes={day.managerNotes as any}
                     pendingMeetingsCount={
@@ -1950,6 +2136,44 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
 
                   <div style={{ height: 28 }} />
 
+                  <div style={{ height: 24 }} />
+
+                  {/* Sliding top container */}
+
+                </div>
+
+              {/* ═══ GOALS TAB ═══ */}
+              {tab === "goals" && <GoalPanel state={state} onSave={save} />}
+
+              {/* ═══ APP TRACKER TAB ═══ */}
+              {tab === "apptracker" && <AppTrackerPanel state={state} onSave={save} />}
+
+              {/* ═══ CONTENT CREATION TAB ═══ */}
+              {tab === "content" && <ContentCreationPanel state={state} onSave={save} />}
+
+              {/* ═══ HISTORY TAB ═══ */}
+              {tab === "history" && <HistoryView state={state} onGo={(d) => { save({ ...state, currentDate: d }); setTab("tasks"); }} />}
+
+              {/* ═══ PROJECTS TAB ═══ */}
+              {tab === "projects" && <ProjectsPanel state={state} onSave={save} />}
+
+              {/* ═══ EMPLOYEES TAB ═══ */}
+              {tab === "employees" && (
+                <>
+                  <EmployeeTasksSection employees={state.employees || []} subTasks={day.subTasks || []} managerNotes={day.managerNotes || []} cardStyle={card} />
+                  <div style={{ height: 28 }} />
+                  <EmployeesPanel state={state} onSave={save} />
+                </>
+              )}
+
+              {/* ═══ PROGRESS TAB ═══ */}
+              {tab === "progress" && <ProgressPanel state={state} onGo={(d) => { goToDate(d); setTab("tasks"); }} />}
+            </div>
+
+            {/* ═══ RIGHT SIDEBAR (Schedule, Goals & Priorities) ═══ */}
+            <div style={{ width: 320, flexShrink: 0, padding: "28px 32px 28px 0", display: tab === "tasks" ? "block" : "none" }}>
+                <div style={{ position: "sticky", top: 28, display: "flex", flexDirection: "column", gap: 28 }}>
+
                   {/* Two Main Categories: Meetings & Events (Ours | Imp) */}
                   {(() => {
                     const meetingMap = new Map<string, Meeting>();
@@ -2074,174 +2298,6 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
                       />
                     );
                   })()}
-                  <div style={{ height: 24 }} />
-
-                  {/* Sliding top container */}
-                  <div style={{ marginBottom: 24 }}>
-                    <style>{`
-                  .no-scrollbar::-webkit-scrollbar {
-                    display: none;
-                  }
-                  .no-scrollbar {
-                    -ms-overflow-style: none;
-                    scrollbar-width: none;
-                  }
-                `}</style>
-                    <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: timelineOpen ? 10 : 0 }}>
-                      <SectionTitle open={timelineOpen} onToggle={toggleTimeline}>Timeline</SectionTitle>
-                      {timelineOpen && (
-                        <button type="button" onClick={() => scrollToSlide(activeSlide === "timeline" ? "tables" : "timeline")} style={{ fontSize: 12, fontWeight: 600, color: "#2563EB", background: "none", border: "none", cursor: "pointer" }}>
-                          {activeSlide === "timeline" ? "Edit" : "Back to timeline"}
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Viewport container */}
-                    <div
-                      ref={scrollRef}
-                      onScroll={handleScroll}
-                      className="no-scrollbar"
-                      inert={!timelineOpen}
-                      style={{
-                        display: "flex",
-                        overflowX: "auto",
-                        scrollSnapType: "x mandatory",
-                        gap: 20,
-                        width: "100%",
-                        height: timelineOpen ? viewportHeight : 0,
-                        transition: "height 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-                        borderRadius: 12
-                      }}
-                    >
-                      {/* Slide 1: Timeline */}
-                      <div ref={timelineRef} style={{ flex: "0 0 100%", width: "100%", scrollSnapAlign: "start", height: "fit-content" }}>
-                        <TimelineView tasks={day.mainTasks} onTaskClick={cycleMain} />
-                      </div>
-
-                      {/* Slide 2: Task Tables */}
-                      <div ref={tablesRef} style={{ flex: "0 0 100%", width: "100%", scrollSnapAlign: "start", height: "fit-content", display: "flex", flexDirection: "column", gap: 16 }}>
-                        {(["Mandatory", "Company", "Misc"] as const).map((cat) => {
-                          const tasks = grouped[cat];
-                          if (!tasks) return null;
-                          return (
-                            <div key={cat}>
-                              <input
-                                value={(state.categoryLabels || {})[cat] || CATLABEL[cat]}
-                                onChange={(e) => setCategoryLabel(cat, e.target.value)}
-                                style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E", marginBottom: 8, background: "transparent", border: "none", outline: "none", width: "100%", padding: 0 }}
-                              />
-
-                              <div style={{ ...card, overflow: "hidden" }}>
-                                <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 16, padding: "8px 16px", background: "#F9FAFB", borderBottom: "1px solid #F0EEEC" }}>
-                                  {["Status", "Task", "Time", ""].map((h, idx) => (
-                                    <span key={idx} style={{ fontSize: 9, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E" }}>{h}</span>
-                                  ))}
-                                </div>
-
-                                {tasks.map((task, i) => {
-                                  const last = i === tasks.length - 1;
-
-                                  return (
-                                    <div key={task.id}>
-                                      {/* Row */}
-                                      <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 16, alignItems: "center", padding: "10px 16px", borderBottom: last ? "none" : "1px solid #F0EEEC" }}>
-                                        {/* Status */}
-                                        <div>
-                                          {task.name.toLowerCase() === "sleep" ? (
-                                            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 10px", borderRadius: 14, fontSize: 11, fontWeight: 600, background: "#F5F5F4", color: "#A8A29E" }}>
-                                              Routine
-                                            </span>
-                                          ) : (
-                                            <button onClick={() => cycleMain(task.id)}
-                                              style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 10px", borderRadius: 14, fontSize: 11, fontWeight: 600, background: SCOLOR[task.status].bg, color: SCOLOR[task.status].fg, transition: "all 0.15s" }}>
-                                              {task.status === "done" ? <CheckCircle2 size={12} /> : task.status === "doing" ? <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#D97706" }} /> : <Circle size={12} />}
-                                              {SLABEL[task.status]}
-                                            </button>
-                                          )}
-                                        </div>
-                                        {/* Name */}
-                                        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
-                                          <input
-                                            value={task.name}
-                                            onChange={(e) => setMainName(task.id, e.target.value)}
-                                            style={{
-                                              fontSize: 13, fontWeight: 500, color: "#1C1917",
-                                              width: "100%", border: "none", background: "none", padding: "2px 4px",
-                                              borderRadius: 4, outline: "none"
-                                            }}
-                                            onFocus={(e) => (e.target.style.background = "#F3F4F6")}
-                                            onBlur={(e) => (e.target.style.background = "none")}
-                                          />
-                                          {/* Streak badge — Sleep/Workout only */}
-                                          {(task.id === "sleep" || task.id === "workout") && (state.streaks?.[task.id] ?? 0) > 0 && (
-                                            <span title={`${state.streaks[task.id]}-day streak`} style={{ display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0, fontSize: 10, fontWeight: 700, padding: "2px 6px", borderRadius: 10, background: "#FFF7ED", color: "#EA580C" }}>
-                                              <Flame size={11} /> {state.streaks[task.id]}
-                                            </span>
-                                          )}
-                                        </div>
-                                        {/* Time */}
-                                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                                          <input type="time" value={task.from} onChange={(e) => setTime(task.id, "from", e.target.value)} style={{ ...inp, minWidth: 90 }} />
-                                          <span style={{ fontSize: 10, color: "#A8A29E" }}>–</span>
-                                          <input type="time" value={task.to} onChange={(e) => setTime(task.id, "to", e.target.value)} style={{ ...inp, minWidth: 90 }} />
-                                        </div>
-                                        {/* Actions */}
-                                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                                          <button onClick={() => delMain(task.id)} style={{ padding: 4, borderRadius: 6, opacity: 0.5, transition: "opacity 0.15s", cursor: "pointer" }}
-                                            onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")} onMouseLeave={(e) => (e.currentTarget.style.opacity = "0.5")}>
-                                            <Trash2 size={13} color="#EF4444" />
-                                          </button>
-                                        </div>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                                <div style={{ padding: "8px 16px", borderTop: "1px solid #F0EEEC", background: "#FAFAF9" }}>
-                                  <button onClick={() => addMain(cat)} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 600, color: "#2563EB", cursor: "pointer" }}>
-                                    <Plus size={12} /> Add Task
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-
-                </div>
-
-              {/* ═══ GOALS TAB ═══ */}
-              {tab === "goals" && <GoalPanel state={state} onSave={save} />}
-
-              {/* ═══ APP TRACKER TAB ═══ */}
-              {tab === "apptracker" && <AppTrackerPanel state={state} onSave={save} />}
-
-              {/* ═══ CONTENT CREATION TAB ═══ */}
-              {tab === "content" && <ContentCreationPanel state={state} onSave={save} />}
-
-              {/* ═══ HISTORY TAB ═══ */}
-              {tab === "history" && <HistoryView state={state} onGo={(d) => { save({ ...state, currentDate: d }); setTab("tasks"); }} />}
-
-              {/* ═══ PROJECTS TAB ═══ */}
-              {tab === "projects" && <ProjectsPanel state={state} onSave={save} />}
-
-              {/* ═══ EMPLOYEES TAB ═══ */}
-              {tab === "employees" && (
-                <>
-                  <EmployeeTasksSection employees={state.employees || []} subTasks={day.subTasks || []} managerNotes={day.managerNotes || []} cardStyle={card} />
-                  <div style={{ height: 28 }} />
-                  <EmployeesPanel state={state} onSave={save} />
-                </>
-              )}
-
-              {/* ═══ PROGRESS TAB ═══ */}
-              {tab === "progress" && <ProgressPanel state={state} onGo={(d) => { goToDate(d); setTab("tasks"); }} />}
-            </div>
-
-            {/* ═══ RIGHT SIDEBAR (Goals & Priorities) ═══ */}
-            <div style={{ width: 320, flexShrink: 0, padding: "28px 32px 28px 0", display: tab === "tasks" ? "block" : "none" }}>
-                <div style={{ position: "sticky", top: 28, display: "flex", flexDirection: "column", gap: 28 }}>
 
                   {/* ─── GOAL SECTION (Displayed directly after Tracker) ─── */}
                   <GoalsOverviewSection
@@ -4921,14 +4977,9 @@ function parseTaskChip(input: string): TaskChip {
 
 /* ─── Daily Todos ─── */
 
-function OldLabel({ since }: { since: string }) {
-  return <span title="When this card was first added. Newer tasks may have joined it since." style={{ fontSize: 11, fontWeight: 600, color: "#B45309", whiteSpace: "nowrap" }}>old · since {fmtShortDate(since)}</span>;
-}
-
 function DailyTodos({
   isPast,
   viewDate,
-  onPick,
   subTasks,
   managerNotes,
   pendingMeetingsCount,
@@ -4996,14 +5047,7 @@ function DailyTodos({
   employees: Employee[];
   isPast?: boolean;
   viewDate: string;
-  onPick: (id: string, chipIdx: number) => void;
 }) {
-  // Later stays closed until you open it; the choice is remembered in this browser.
-  const [laterOpen, setLaterOpen] = useState(() => typeof window !== "undefined" && localStorage.getItem("devmate_later_open") === "1");
-  const toggleLater = () => setLaterOpen((v) => { try { localStorage.setItem("devmate_later_open", v ? "0" : "1"); } catch {} return !v; });
-  const showList = isPast || laterOpen;
-  const groups = laterGroups({ subTasks } as DayData, viewDate);
-  const laterCount = groups.reduce((n, g) => n + g.count, 0);
   const [todoTab, setTodoTab] = useState<"daily" | "manager">("daily");
   const [notesFor, setNotesFor] = useState<{ id: string; title: string } | null>(null);
   const [notesDraft, setNotesDraft] = useState("");
@@ -5214,12 +5258,8 @@ function DailyTodos({
     <div style={{ marginTop: 20 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, borderBottom: "1px solid #F0EEEC", paddingBottom: 0 }}>
         <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
-          {isPast ? (
-            <h2 style={{ fontFamily: "'Fraunces', serif", fontSize: 17, fontWeight: 600, margin: "0 0 8px" }}>Tasks</h2>
-          ) : (
-            <div style={{ marginBottom: 8 }}><SectionTitle open={laterOpen} onToggle={toggleLater} count={laterCount}>Later</SectionTitle></div>
-          )}
-          {!showList ? null : addingSection ? (
+          <h2 style={{ fontFamily: "'Fraunces', serif", fontSize: 17, fontWeight: 600, margin: "0 0 8px" }}>Zain&apos;s Todos</h2>
+          {addingSection ? (
             <div style={{ display: "inline-flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
               <input
                 autoFocus
@@ -5396,7 +5436,7 @@ function DailyTodos({
               ref={taskInputRef}
               id="daily-task-input"
               type="text"
-              placeholder="Add a task to Later" title="Type @ to choose a person. Use | between sub-tasks. Press N from anywhere to start typing."
+              placeholder="Add a task" title="Type @ to choose a person. Use | between sub-tasks. Press N from anywhere to start typing."
               value={taskInput}
               onChange={handleTaskInputChange}
               onKeyDown={(e) => {
@@ -5489,13 +5529,7 @@ function DailyTodos({
         </div>
       )}
 
-      {!showList && groups.length > 0 && (
-        <button type="button" onClick={toggleLater} style={{ display: "flex", flexWrap: "wrap", gap: "4px 16px", background: "none", border: "none", padding: "2px 0", cursor: "pointer", fontSize: 13, color: "#57534E", textAlign: "left" }}>
-          {groups.map((g) => <span key={g.name}>{g.name.charAt(0) + g.name.slice(1).toLowerCase()} <span style={{ color: "#A8A29E", fontVariantNumeric: "tabular-nums" }}>{g.count}</span></span>)}
-        </button>
-      )}
-
-      {showList && currentList.length > 0 && (
+      {currentList.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {currentList.map((item, index) => {
             const isSection = !!(item as any).isSection;
@@ -5505,8 +5539,6 @@ function DailyTodos({
             const isChipTask = chips && chips.length > 0;
             const isDragging = dragIdx === index;
             const isOver = dragOver === index;
-            const waited = isPast || isSection || overallStatus === "done" ? 0 : daysWaiting(item, viewDate);
-            if (!isPast && !isChipTask && !isSection && (item as SubTask).pickedOn === viewDate) return null; // shown under Today
 
             // ── Section heading row ──
             if (isSection) {
@@ -5625,7 +5657,6 @@ function DailyTodos({
                   >
                     {/* Chips */}
                     {chips!.map((chip, idx) => {
-                      if (!isPast && chip.pickedOn === viewDate) return null; // shown under Today
                       const hasSubtasks = !!(chip.subtasks && chip.subtasks.length > 0);
                       const totalSub = hasSubtasks ? chip.subtasks!.length : 0;
                       const doneSub = hasSubtasks ? chip.subtasks!.filter((st) => st.status === "done").length : 0;
@@ -5752,17 +5783,6 @@ function DailyTodos({
                                   </button>
                                 )}
                               </div>
-                              {!isPast && effectiveStatus !== "done" && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); onPick(item.id, idx); }}
-                                  aria-label={`Do ${chip.text} today`}
-                                  title="Do today"
-                                  style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px", background: cs.bg, color: "#2563EB", borderTop: `1px solid ${cs.border}`, borderBottom: `1px solid ${cs.border}`, borderLeft: `1px solid ${cs.border}`, borderRight: "none", cursor: "pointer" }}
-                                >
-                                  <ArrowUp size={12} strokeWidth={2.5} />
-                                </button>
-                              )}
                               <button
                                 onClick={(e) => { e.stopPropagation(); onDeleteChip(item.id, todoTab, idx); }}
                                 title="Remove this task"
@@ -6039,7 +6059,6 @@ function DailyTodos({
                         </button>
                       )}
                     </div>
-                    {waited > OLD_AFTER_DAYS && <OldLabel since={rowSince(item)!} />}
                   </div>
                 ) : (
                   /* Plain task (no chips) */
@@ -6093,10 +6112,6 @@ function DailyTodos({
                       )}
                     </div>
 
-                    {waited > OLD_AFTER_DAYS && <OldLabel since={rowSince(item)!} />}
-                    {!isPast && overallStatus !== "done" && (
-                      <button type="button" onClick={() => onPick(item.id, -1)} aria-label="Do today" title="Do today" style={{ display: "flex", padding: 3, background: "none", border: "none", cursor: "pointer", color: "#2563EB" }}><ArrowUp size={14} strokeWidth={2.5} /></button>
-                    )}
                     {/* Employee tag for plain task aligned horizontally */}
                     <div>
                       {editingEmployee === item.id ? (

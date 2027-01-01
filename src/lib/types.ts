@@ -27,7 +27,6 @@ export interface TaskChip {
   text: string;
   status: Status;
   subtasks?: SubTaskItem[];
-  pickedOn?: string; // YYYY-MM-DD it was picked for Today; any other day it is in Later
 }
 
 export interface SubTask {
@@ -39,7 +38,6 @@ export interface SubTask {
   chips?: TaskChip[];
   isSection?: boolean; // when true, renders as a named category heading, not a task
   notes?: string;
-  pickedOn?: string; // same as TaskChip.pickedOn, for a task without chips
   since?: string; // first day (YYYY-MM-DD) this card was on the list, kept when it is carried over
 }
 
@@ -195,7 +193,7 @@ export interface ContentCreator {
 export interface AppState {
   _rev?: number; // server-side revision, used to stop stale tabs/devices overwriting newer saves
   currentDate: string;
-  rolledTo?: string; // last day unfinished tasks were brought forward to (see lib/today.ts)
+  rolledTo?: string; // last day unfinished tasks were brought forward to (see lib/carry.ts)
   days: Record<string, DayData>;
   goals: Goal[];
   priorities?: Priority[];
