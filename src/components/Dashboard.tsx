@@ -3,11 +3,11 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   LayoutDashboard, Target, Calendar, LogOut, ChevronLeft, ChevronRight,
-  Plus, Star, Flame, CheckCircle2, Undo2, CalendarCheck, Circle, Loader2, Trash2, MessageSquare, Moon, Smartphone, Archive, Download, ExternalLink, Image as ImageIcon, Banknote, Folders, Users, Clock, ChevronDown, ChevronUp, X, Pencil, MapPin, Tag, Filter, Repeat, ArrowRight, Layers, Flag, GripVertical, StickyNote
+  Plus, Star, Flame, CheckCircle2, Undo2, CalendarCheck, Circle, Loader2, Trash2, MessageSquare, Moon, Smartphone, Archive, Download, ExternalLink, Image as ImageIcon, Banknote, Folders, Users, Clock, ChevronDown, ChevronUp, X, Pencil, MapPin, Tag, Filter, Repeat, ArrowRight, Layers, Flag, GripVertical, StickyNote, TrendingUp, ArrowUp
 } from "lucide-react";
 import { to12h } from "@/lib/stateUtils";
 import { loadState, saveState, createDayData, logout, calculateStreaks, getToday, STATE_CONFLICT_EVENT, STATE_REFRESHED_EVENT } from "@/lib/store";
-import { AppState, Goal, MainTask, SubTask, ManagerNote, Status, User, Project, Employee, Meeting, EventItem, EventCategory, EventRecurrence, TaskChip, SubTaskItem } from "@/lib/types";
+import { AppState, Goal, MainTask, SubTask, ManagerNote, Status, User, Project, Employee, Meeting, EventItem, EventCategory, EventRecurrence, TaskChip, DayData } from "@/lib/types";
 import GoalPanel from "./GoalPanel";
 import PrioritiesPanel from "./PrioritiesPanel";
 import AssistantBar from "./AssistantBar";
@@ -16,6 +16,11 @@ import AppTrackerPanel from "./AppTrackerPanel";
 import ContentCreationPanel from "./ContentCreationPanel";
 import ProjectsPanel from "./ProjectsPanel";
 import EmployeesPanel from "./EmployeesPanel";
+import ProgressPanel from "./ProgressPanel";
+import TodayCard from "./TodayCard";
+import StatusCircle from "./StatusCircle";
+import { carryDay, daysWaiting, laterGroups, OLD_AFTER_DAYS, picksFor, rollOver, rowSince, setPicked, type Pick } from "@/lib/today";
+import { logGoals } from "@/lib/progress";
 
 const SCYCLE: Status[] = ["not_started", "doing", "done"];
 const SLABEL: Record<Status, string> = { not_started: "Not Started", doing: "Doing", done: "Done" };
@@ -570,7 +575,10 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
     .trim() || "Zain";
 
   const [state, setState] = useState<AppState | null>(null);
-  const [tab, setTab] = useState<"tasks" | "goals" | "apptracker" | "content" | "history" | "projects" | "employees">("tasks");
+  // The bar at the very top already shows the current block, so the full timeline stays closed until wanted.
+  const [timelineOpen, setTimelineOpen] = useState(() => typeof window !== "undefined" && localStorage.getItem("devmate_timeline_open") === "1");
+  const toggleTimeline = () => setTimelineOpen((v) => { try { localStorage.setItem("devmate_timeline_open", v ? "0" : "1"); } catch {} return !v; });
+  const [tab, setTab] = useState<"tasks" | "goals" | "apptracker" | "content" | "history" | "projects" | "employees" | "progress">("tasks");
   const [mNote, setMNote] = useState("");
   const [draggedGoal, setDraggedGoal] = useState<string | null>(null);
 
@@ -631,8 +639,9 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
   // not on every keystroke. Pass `withStreaks=true` only on day/status changes.
   // Pass `undoLabel` for big or destructive actions to show a toast with an Undo button.
   const save = useCallback((input: AppState, withStreaks = false, undoLabel?: string) => {
-    const s = withStreaks ? { ...input, streaks: calculateStreaks(input.days) } : input;
     const prev = stateRef.current;
+    const goals = logGoals(prev?.goals, input.goals, getToday());
+    const s = { ...input, goals, ...(withStreaks ? { streaks: calculateStreaks(input.days) } : {}) };
     const now = Date.now();
     if (prev && prev !== input && (undoLabel || now - lastPushRef.current > 1000)) {
       historyRef.current = [...historyRef.current.slice(-49), prev];
@@ -683,8 +692,10 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
   const goToDate = useCallback((nd: string) => {
     setState((prev) => {
       if (!prev) return prev;
-      const days = prev.days[nd] ? prev.days : { ...prev.days, [nd]: createDayData(nd) };
-      const next = { ...prev, currentDate: nd, days };
+      // A page left open past midnight brings yesterday's open tasks along here.
+      const base = nd === getToday() ? rollOver(prev, nd) : prev;
+      const days = base.days[nd] ? base.days : { ...base.days, [nd]: createDayData(nd) };
+      const next = { ...base, currentDate: nd, days };
       stateRef.current = next;
       return next;
     });
@@ -750,301 +761,14 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
 
   const go = (off: number) => goToDate(shiftDate(state.currentDate, off));
 
+  // From a past day, unfinished work comes to today; from today (or later) it goes to the next day.
   const doneForToday = () => {
-    const todayKey = state.currentDate;
-    const td = state.days[todayKey];
-    if (!td) return;
-
-    // Target date logic:
-    // If we are looking at a past day, carry forward directly to today (current date).
-    // If we are already on today (or ahead), carry forward to tomorrow.
     const realToday = getToday();
-    const targetKey = todayKey < realToday ? realToday : shiftDate(todayKey, 1);
-
-    const prefix = "carried_" + Date.now() + "_";
-
-    // 1. Group today's subTasks by section header (or null for top-level tasks)
-    interface SectionBlock {
-      section: SubTask | null;
-      tasks: SubTask[];
-    }
-
-    const blocks: SectionBlock[] = [];
-    let currentBlock: SectionBlock = { section: null, tasks: [] };
-
-    for (const item of td.subTasks) {
-      if (item.isSection) {
-        if (currentBlock.section !== null || currentBlock.tasks.length > 0) {
-          blocks.push(currentBlock);
-        }
-        currentBlock = { section: item, tasks: [] };
-      } else {
-        currentBlock.tasks.push(item);
-      }
-    }
-    if (currentBlock.section !== null || currentBlock.tasks.length > 0) {
-      blocks.push(currentBlock);
-    }
-
-    // 2. Process each block: split tasks into carried vs remaining for today
-    const carriedBlocks: { section: SubTask | null; tasks: SubTask[] }[] = [];
-    const newTodaySubTasks: SubTask[] = [];
-
-    for (const block of blocks) {
-      const carriedTasksInBlock: SubTask[] = [];
-      const remainingTasksInBlock: SubTask[] = [];
-
-      for (const t of block.tasks) {
-        if (t.chips && t.chips.length > 0) {
-          // Chips that are NOT done carry forward (not_started + doing → reset to not_started)
-          const incompleteChips = t.chips.filter((c) => c.status !== "done");
-          const doneChips = t.chips.filter((c) => c.status === "done");
-
-          if (incompleteChips.length > 0) {
-            const resetChips = incompleteChips.map((c) => ({
-              ...c,
-              status: "not_started" as Status,
-              subtasks: c.subtasks ? c.subtasks.map((st) => ({ ...st, status: "not_started" as Status })) : undefined,
-            }));
-            const newText = resetChips.map((c) => c.text).join(", ");
-            carriedTasksInBlock.push({
-              ...t,
-              id: prefix + t.id,
-              status: "not_started" as Status,
-              chips: resetChips,
-              text: newText,
-            });
-          }
-
-          // Only fully-done chips stay on today as a record
-          if (doneChips.length > 0) {
-            const text = doneChips.map((c) => c.text).join(", ");
-            remainingTasksInBlock.push({
-              ...t,
-              chips: doneChips,
-              status: "done" as Status,
-              text,
-            });
-          }
-        } else {
-          // Plain task without chips: carry if not done, keep on today only if done
-          if (t.status !== "done") {
-            carriedTasksInBlock.push({
-              ...t,
-              id: prefix + t.id,
-              status: "not_started" as Status,
-            });
-          } else {
-            remainingTasksInBlock.push(t);
-          }
-        }
-      }
-
-      // Today's list: keep section only if it has done tasks (as a record)
-      if (remainingTasksInBlock.length > 0) {
-        if (block.section) newTodaySubTasks.push(block.section);
-        newTodaySubTasks.push(...remainingTasksInBlock);
-      }
-
-      // Tomorrow's list: carry section along with its incomplete tasks
-      if (carriedTasksInBlock.length > 0 || block.section) {
-        carriedBlocks.push({
-          section: block.section,
-          tasks: carriedTasksInBlock,
-        });
-      }
-    }
-
-    // 3. Process managerNotes
-    const carriedNotes: ManagerNote[] = [];
-    const newTodayNotes: ManagerNote[] = [];
-
-    for (const note of td.managerNotes) {
-      if (note.chips && note.chips.length > 0) {
-        const doingChips = note.chips.filter((c) => c.status === "doing");
-        const nonDoingChips = note.chips.filter((c) => c.status !== "doing");
-
-        if (doingChips.length > 0) {
-          const resetChips = doingChips.map((c) => ({
-            ...c,
-            status: "not_started" as Status,
-            subtasks: c.subtasks ? c.subtasks.map((st) => ({ ...st, status: "not_started" as Status })) : undefined,
-          }));
-          const newText = resetChips.map((c) => c.text).join(", ");
-          carriedNotes.push({
-            ...note,
-            id: prefix + note.id,
-            date: targetKey,
-            status: "not_started" as Status,
-            chips: resetChips,
-            content: newText,
-          });
-        }
-
-        if (nonDoingChips.length > 0) {
-          const allDone = nonDoingChips.every((c) => c.status === "done");
-          const anyDoing = nonDoingChips.some((c) => c.status === "doing" || c.status === "done");
-          const status: Status = allDone ? "done" : anyDoing ? "doing" : "not_started";
-          const newText = nonDoingChips.map((c) => c.text).join(", ");
-          newTodayNotes.push({
-            ...note,
-            chips: nonDoingChips,
-            status,
-            content: newText,
-          });
-        }
-      } else {
-        if (note.status === "doing") {
-          carriedNotes.push({
-            ...note,
-            id: prefix + note.id,
-            date: targetKey,
-            status: "not_started" as Status,
-          });
-        } else {
-          newTodayNotes.push(note);
-        }
-      }
-    }
-
-    // 4. Process meetings & events
-    const carryMeetings = (td.meetings || []).filter((m) => m.status === "not_started" || m.status === "doing");
-    const remainingMeetings = (td.meetings || []).filter((m) => m.status === "done");
-
-    const carriedMeetings = carryMeetings.map((m) => ({
-      ...m,
-      id: prefix + m.id,
-      status: "not_started" as Status,
-    }));
-
-    const carryEvents = (td.events || []).filter((e) => e.status === "not_started" || e.status === "doing");
-    const remainingEvents = (td.events || []).filter((e) => e.status === "done");
-
-    const carriedEvents = carryEvents.map((e) => ({
-      ...e,
-      id: prefix + e.id,
-      status: "not_started" as Status,
-    }));
-
-    // Check if there is anything to carry forward (tasks or sections with tasks)
-    const totalCarriedTasks = carriedBlocks.reduce((acc, b) => acc + b.tasks.length, 0);
-    const totalCarriedSections = carriedBlocks.filter((b) => b.section && b.tasks.length > 0).length;
-    if (totalCarriedTasks === 0 && totalCarriedSections === 0 && carriedNotes.length === 0 && carriedMeetings.length === 0 && carriedEvents.length === 0) {
-      alert("No incomplete tasks, meetings, or events to carry forward. All done!");
-      return;
-    }
-
-    // 5. Merge into target day's subTasks preserving sections and grouping
-    const existingNext = state.days[targetKey] || createDayData(targetKey);
-    const existingNextSubs = existingNext.subTasks || [];
-
-    const newNextSubTasks: SubTask[] = [];
-
-    if (existingNextSubs.length === 0) {
-      for (const cb of carriedBlocks) {
-        if (cb.section) {
-          newNextSubTasks.push({
-            ...cb.section,
-            id: prefix + cb.section.id,
-            status: "not_started" as Status,
-          });
-        }
-        newNextSubTasks.push(...cb.tasks);
-      }
-    } else {
-      // Group existing items in next day
-      const nextBlocks: { section: SubTask | null; tasks: SubTask[] }[] = [];
-      let cur: { section: SubTask | null; tasks: SubTask[] } = { section: null, tasks: [] };
-      for (const item of existingNextSubs) {
-        if (item.isSection) {
-          if (cur.section !== null || cur.tasks.length > 0) {
-            nextBlocks.push(cur);
-          }
-          cur = { section: item, tasks: [] };
-        } else {
-          cur.tasks.push(item);
-        }
-      }
-      if (cur.section !== null || cur.tasks.length > 0) {
-        nextBlocks.push(cur);
-      }
-
-      // Merge carriedBlocks into nextBlocks
-      for (const cb of carriedBlocks) {
-        if (!cb.section) {
-          if (cb.tasks.length > 0) {
-            let topBlock = nextBlocks.find((b) => b.section === null);
-            if (!topBlock) {
-              topBlock = { section: null, tasks: [] };
-              nextBlocks.unshift(topBlock);
-            }
-            topBlock.tasks = [...cb.tasks, ...topBlock.tasks];
-          }
-          continue;
-        }
-
-        const secName = cb.section.text.trim().toLowerCase();
-        const existingBlock = nextBlocks.find(
-          (b) => b.section && b.section.text.trim().toLowerCase() === secName
-        );
-
-        if (existingBlock) {
-          existingBlock.tasks = [...cb.tasks, ...existingBlock.tasks];
-        } else {
-          nextBlocks.push({
-            section: {
-              ...cb.section,
-              id: prefix + cb.section.id,
-              status: "not_started" as Status,
-            },
-            tasks: cb.tasks,
-          });
-        }
-      }
-
-      for (const b of nextBlocks) {
-        if (b.section) newNextSubTasks.push(b.section);
-        newNextSubTasks.push(...b.tasks);
-      }
-    }
-
-    const updatedToday = {
-      ...td,
-      subTasks: newTodaySubTasks,
-      managerNotes: newTodayNotes,
-      meetings: remainingMeetings,
-      events: remainingEvents,
-    };
-    // Carry today's edited timetable (mainTasks) to the next day,
-    // but only if the next day still has the factory-default task IDs
-    // (i.e. the user hasn't already customised tomorrow's timetable).
-    const defaultIds = new Set(["sleep", "workout", "devmate", "content", "learning"]);
-    const nextHasCustomTimetable =
-      existingNext.mainTasks &&
-      existingNext.mainTasks.some((t) => !defaultIds.has(t.id));
-    const nextMainTasks = nextHasCustomTimetable
-      ? existingNext.mainTasks
-      : td.mainTasks.map((t) => ({ ...t, status: "not_started" as Status }));
-
-    const updatedNext = {
-      ...existingNext,
-      mainTasks: nextMainTasks,
-      subTasks: newNextSubTasks,
-      managerNotes: [...carriedNotes, ...(existingNext.managerNotes || [])],
-      meetings: [...carriedMeetings, ...(existingNext.meetings || [])],
-      events: [...carriedEvents, ...(existingNext.events || [])],
-    };
-
-    const movedCount = totalCarriedTasks + carriedNotes.length + carriedMeetings.length + carriedEvents.length;
-    save(
-      {
-        ...state,
-        days: { ...state.days, [todayKey]: updatedToday, [targetKey]: updatedNext },
-        currentDate: realToday,
-      },
-      false,
-      `Moved ${movedCount} unfinished item${movedCount === 1 ? "" : "s"} to ${targetKey === realToday ? "today" : fmtShortDate(targetKey)}`
-    );
+    const from = state.currentDate;
+    const to = from < realToday ? realToday : shiftDate(from, 1);
+    const { state: next, moved } = carryDay(state, from, to);
+    if (!moved) { showToast("Everything is finished. Nothing to move."); return; }
+    save({ ...next, currentDate: realToday }, false, `Moved ${moved} unfinished item${moved === 1 ? "" : "s"} to ${to === realToday ? "today" : fmtShortDate(to)}`);
   };
   // setDay: used for text edits, chip adds, etc. — no streak recalc
   const setDay = (fn: (d: typeof day) => typeof day, undoLabel?: string) =>
@@ -1753,7 +1477,6 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
   };
   const setMainName = (id: string, name: string) => setDay((d) => ({ ...d, mainTasks: d.mainTasks.map((t) => t.id === id ? { ...t, name } : t) }));
   const setTime = (id: string, f: "from" | "to", v: string) => setDay((d) => ({ ...d, mainTasks: d.mainTasks.map((t) => t.id === id ? { ...t, [f]: v } : t) }));
-  const setGoalLink = (id: string, goalId: string) => setDay((d) => ({ ...d, mainTasks: d.mainTasks.map((t) => t.id === id ? { ...t, goalLink: goalId } : t) }));
   const delMain = (id: string) => {
     const t = day.mainTasks.find((t) => t.id === id);
     setDay((d) => ({ ...d, mainTasks: d.mainTasks.filter((t) => t.id !== id) }), `Deleted "${t?.name || "task"}"`);
@@ -1766,7 +1489,6 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
     const name = t?.text ? (t.text.length > 40 ? t.text.slice(0, 40) + "…" : t.text) : "task";
     setDay((d) => ({ ...d, subTasks: d.subTasks.filter((s) => s.id !== id) }), `Deleted "${name}"`);
   };
-  const rate = (r: number) => setDay((d) => ({ ...d, rating: r }));
   const delNote = (id: string) => {
     setDay((d) => ({ ...d, managerNotes: d.managerNotes.filter((n) => n.id !== id) }), "Deleted note");
   };
@@ -1774,12 +1496,32 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
   const actionableMainTasks = day.mainTasks.filter(t => t.name.toLowerCase() !== "sleep");
   const doneM = actionableMainTasks.filter((t) => t.status === "done").length;
   const totalM = actionableMainTasks.length;
-  const doneS = day.subTasks.filter(i => !i.isSection && i.status === "done").length;
   const totalS = day.subTasks.filter(i => !i.isSection).length;
   // Today is empty but tomorrow has tasks (usually after "Done For Today"): point there.
   const tomorrowKey = shiftDate(getToday(), 1);
   const tomorrowCount = (state.days[tomorrowKey]?.subTasks || []).filter((t) => !t.isSection && t.status !== "done").length;
   const tomorrowHint = isToday && totalS === 0 && tomorrowCount > 0 ? { date: tomorrowKey, count: tomorrowCount } : null;
+
+  // Past days are a record of what happened, so they keep the plain list.
+  const planning = state.currentDate >= getToday();
+  const picks = planning ? picksFor(day, state.currentDate) : [];
+  const pick = (rowId: string, chipIdx: number, on: boolean) => {
+    try { const next = setPicked(day, state.currentDate, rowId, chipIdx, on); setDay(() => next); }
+    catch (e) { showToast((e as Error).message); }
+  };
+  const cyclePick = (p: Pick) => {
+    const turn = (x: Status) => SCYCLE[(SCYCLE.indexOf(x) + 1) % 3];
+    setDay((d) => ({ ...d, subTasks: d.subTasks.map((t) => t.id !== p.rowId ? t : p.chipIdx < 0 ? { ...t, status: turn(t.status) } : { ...t, chips: t.chips!.map((c, i) => i === p.chipIdx ? { ...c, status: turn(c.status) } : c) }) }));
+  };
+
+  const editPick = (p: Pick, chip: (c: TaskChip) => TaskChip, row: (t: SubTask) => SubTask) => setDay((d) => ({ ...d, subTasks: d.subTasks.map((t) => {
+    if (t.id !== p.rowId) return t;
+    if (p.chipIdx < 0) return row(t);
+    const chips = t.chips!.map((c, i) => (i === p.chipIdx ? chip(c) : c));
+    return { ...t, chips, text: chips.map((c) => c.text).join(", ") };
+  }) }));
+  const renamePick = (p: Pick, text: string) => editPick(p, (c) => ({ ...c, text }), (t) => ({ ...t, text }));
+  const cyclePickSub = (p: Pick, i: number) => editPick(p, (c) => ({ ...c, subtasks: c.subtasks?.map((x, k) => (k === i ? { ...x, status: SCYCLE[(SCYCLE.indexOf(x.status || "not_started") + 1) % 3] } : x)) }), (t) => t);
 
   const grouped = day.mainTasks.reduce((a, t) => { (a[t.category] ??= []).push(t); return a; }, {} as Record<string, MainTask[]>);
 
@@ -1812,6 +1554,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
             {([
               ["tasks", LayoutDashboard, "Daily Tasks"],
               ["goals", Target, "Goal Tracker"],
+              ["progress", TrendingUp, "Progress"],
             ] as const).map(([id, Icon, label]) => (
               <button key={id} onClick={() => setTab(id as any)} style={navBtn(tab === id)}>
                 <Icon size={17} /> {label}
@@ -1836,7 +1579,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
               <Folders size={17} /> Projects
             </button>
             <button onClick={() => setTab("employees")} style={navBtn(tab === "employees")}>
-              <Users size={17} /> Add Employee
+              <Users size={17} /> Employees
             </button>
             <a
               href="https://devmatefinancecenter.vercel.app/"
@@ -1894,14 +1637,6 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
                           </button>
                         )}
                       </div>
-                      {totalS > 0 && (
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10 }} title={`${doneS} of ${totalS} todos done`}>
-                          <div style={{ width: 160, height: 6, borderRadius: 3, background: "#F0EEEC", overflow: "hidden" }}>
-                            <div style={{ width: `${Math.round((doneS / totalS) * 100)}%`, height: "100%", background: doneS === totalS ? "#16A34A" : "#2563EB", transition: "width .3s" }} />
-                          </div>
-                          <span style={{ fontSize: 11, fontWeight: 600, color: "#78716C" }}>{doneS}/{totalS} todos done</span>
-                        </div>
-                      )}
                       {tomorrowHint && (
                         <button
                           onClick={() => goToDate(tomorrowHint.date)}
@@ -1911,258 +1646,17 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
                         </button>
                       )}
                     </div>
-                    {/* Day rating */}
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
-                      <span style={{ fontSize: 9, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E" }}>Rate this day</span>
-                      <div style={{ display: "flex", gap: 2 }}>
-                        {[1, 2, 3, 4, 5].map((n) => (
-                          <button key={n} onClick={() => rate(day.rating === n ? 0 : n)} title={`Rate ${n}/5`} style={{ padding: 1, cursor: "pointer" }}>
-                            <Star size={16} color={n <= day.rating ? "#F59E0B" : "#E7E5E4"} fill={n <= day.rating ? "#F59E0B" : "none"} />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
                   </div>
 
 
 
-                  {/* Sliding top container */}
-                  <div style={{ marginBottom: 24 }}>
-                    <style>{`
-                  .no-scrollbar::-webkit-scrollbar {
-                    display: none;
-                  }
-                  .no-scrollbar {
-                    -ms-overflow-style: none;
-                    scrollbar-width: none;
-                  }
-                `}</style>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <button
-                          onClick={() => scrollToSlide("timeline")}
-                          style={{
-                            fontSize: 10,
-                            fontWeight: 700,
-                            textTransform: "uppercase",
-                            letterSpacing: 1,
-                            color: activeSlide === "timeline" ? "#2563EB" : "#A8A29E",
-                            background: activeSlide === "timeline" ? "#EFF6FF" : "transparent",
-                            border: "none",
-                            padding: "4px 10px",
-                            borderRadius: 8,
-                            cursor: "pointer",
-                            transition: "all 0.15s"
-                          }}
-                        >
-                          Day Timeline
-                        </button>
-                        <button
-                          onClick={() => scrollToSlide("tables")}
-                          style={{
-                            fontSize: 10,
-                            fontWeight: 700,
-                            textTransform: "uppercase",
-                            letterSpacing: 1,
-                            color: activeSlide === "tables" ? "#2563EB" : "#A8A29E",
-                            background: activeSlide === "tables" ? "#EFF6FF" : "transparent",
-                            border: "none",
-                            padding: "4px 10px",
-                            borderRadius: 8,
-                            cursor: "pointer",
-                            transition: "all 0.15s"
-                          }}
-                        >
-                          Edit Timeline
-                        </button>
-                      </div>
-                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                        {/* Dots indicator */}
-                        <div style={{ display: "flex", gap: 4, marginRight: 8 }}>
-                          <div
-                            onClick={() => scrollToSlide("timeline")}
-                            style={{
-                              width: 6,
-                              height: 6,
-                              borderRadius: "50%",
-                              background: activeSlide === "timeline" ? "#2563EB" : "#E7E5E4",
-                              cursor: "pointer",
-                              transition: "all 0.15s"
-                            }}
-                          />
-                          <div
-                            onClick={() => scrollToSlide("tables")}
-                            style={{
-                              width: 6,
-                              height: 6,
-                              borderRadius: "50%",
-                              background: activeSlide === "tables" ? "#2563EB" : "#E7E5E4",
-                              cursor: "pointer",
-                              transition: "all 0.15s"
-                            }}
-                          />
-                        </div>
-                        {/* Arrow button */}
-                        <button
-                          onClick={() => scrollToSlide(activeSlide === "timeline" ? "tables" : "timeline")}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            width: 26,
-                            height: 26,
-                            borderRadius: "50%",
-                            border: "1px solid #F0EEEC",
-                            background: "#fff",
-                            color: "#78716C",
-                            cursor: "pointer",
-                            boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
-                            transition: "all 0.15s"
-                          }}
-                          onMouseEnter={(e) => e.currentTarget.style.background = "#F9FAFB"}
-                          onMouseLeave={(e) => e.currentTarget.style.background = "#fff"}
-                        >
-                          {activeSlide === "timeline" ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Viewport container */}
-                    <div
-                      ref={scrollRef}
-                      onScroll={handleScroll}
-                      className="no-scrollbar"
-                      style={{
-                        display: "flex",
-                        overflowX: "auto",
-                        scrollSnapType: "x mandatory",
-                        gap: 20,
-                        width: "100%",
-                        height: viewportHeight,
-                        transition: "height 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-                        borderRadius: 12
-                      }}
-                    >
-                      {/* Slide 1: Timeline */}
-                      <div ref={timelineRef} style={{ flex: "0 0 100%", width: "100%", scrollSnapAlign: "start", height: "fit-content" }}>
-                        <TimelineView tasks={day.mainTasks} onTaskClick={cycleMain} />
-                      </div>
-
-                      {/* Slide 2: Task Tables */}
-                      <div ref={tablesRef} style={{ flex: "0 0 100%", width: "100%", scrollSnapAlign: "start", height: "fit-content", display: "flex", flexDirection: "column", gap: 16 }}>
-                        {(["Mandatory", "Company", "Misc"] as const).map((cat) => {
-                          const tasks = grouped[cat];
-                          if (!tasks) return null;
-                          return (
-                            <div key={cat}>
-                              <input
-                                value={(state.categoryLabels || {})[cat] || CATLABEL[cat]}
-                                onChange={(e) => setCategoryLabel(cat, e.target.value)}
-                                style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E", marginBottom: 8, background: "transparent", border: "none", outline: "none", width: "100%", padding: 0 }}
-                              />
-
-                              <div style={{ ...card, overflow: "hidden" }}>
-                                <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 16, padding: "8px 16px", background: "#F9FAFB", borderBottom: "1px solid #F0EEEC" }}>
-                                  {["Status", "Task", "Time", ""].map((h, idx) => (
-                                    <span key={idx} style={{ fontSize: 9, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E" }}>{h}</span>
-                                  ))}
-                                </div>
-
-                                {tasks.map((task, i) => {
-                                  const last = i === tasks.length - 1;
-
-                                  return (
-                                    <div key={task.id}>
-                                      {/* Row */}
-                                      <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 16, alignItems: "center", padding: "10px 16px", borderBottom: last ? "none" : "1px solid #F0EEEC" }}>
-                                        {/* Status */}
-                                        <div>
-                                          {task.name.toLowerCase() === "sleep" ? (
-                                            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 10px", borderRadius: 14, fontSize: 11, fontWeight: 600, background: "#F5F5F4", color: "#A8A29E" }}>
-                                              Routine
-                                            </span>
-                                          ) : (
-                                            <button onClick={() => cycleMain(task.id)}
-                                              style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 10px", borderRadius: 14, fontSize: 11, fontWeight: 600, background: SCOLOR[task.status].bg, color: SCOLOR[task.status].fg, transition: "all 0.15s" }}>
-                                              {task.status === "done" ? <CheckCircle2 size={12} /> : task.status === "doing" ? <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#D97706" }} /> : <Circle size={12} />}
-                                              {SLABEL[task.status]}
-                                            </button>
-                                          )}
-                                        </div>
-                                        {/* Name */}
-                                        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
-                                          <input
-                                            value={task.name}
-                                            onChange={(e) => setMainName(task.id, e.target.value)}
-                                            style={{
-                                              fontSize: 13, fontWeight: 500, color: "#1C1917",
-                                              width: "100%", border: "none", background: "none", padding: "2px 4px",
-                                              borderRadius: 4, outline: "none"
-                                            }}
-                                            onFocus={(e) => (e.target.style.background = "#F3F4F6")}
-                                            onBlur={(e) => (e.target.style.background = "none")}
-                                          />
-                                          {/* Streak badge — Sleep/Workout only */}
-                                          {(task.id === "sleep" || task.id === "workout") && (state.streaks?.[task.id] ?? 0) > 0 && (
-                                            <span title={`${state.streaks[task.id]}-day streak`} style={{ display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0, fontSize: 10, fontWeight: 700, padding: "2px 6px", borderRadius: 10, background: "#FFF7ED", color: "#EA580C" }}>
-                                              <Flame size={11} /> {state.streaks[task.id]}
-                                            </span>
-                                          )}
-                                          {/* Goal link picker */}
-                                          {state.goals.length > 0 && (() => {
-                                            const linked = state.goals.find((g) => g.id === task.goalLink);
-                                            return (
-                                              <select
-                                                value={task.goalLink || ""}
-                                                onChange={(e) => setGoalLink(task.id, e.target.value)}
-                                                title="Link this task to a goal"
-                                                style={{
-                                                  flexShrink: 0, fontSize: 10, fontWeight: 600, padding: "2px 4px", borderRadius: 6,
-                                                  border: "1px solid " + (linked ? linked.color + "60" : "#E7E5E4"),
-                                                  background: linked ? linked.color + "15" : "#FAFAF9",
-                                                  color: linked ? linked.color : "#A8A29E",
-                                                  maxWidth: 92, cursor: "pointer"
-                                                }}
-                                              >
-                                                <option value="">No goal</option>
-                                                {state.goals.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
-                                              </select>
-                                            );
-                                          })()}
-                                        </div>
-                                        {/* Time */}
-                                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                                          <input type="time" value={task.from} onChange={(e) => setTime(task.id, "from", e.target.value)} style={{ ...inp, minWidth: 90 }} />
-                                          <span style={{ fontSize: 10, color: "#A8A29E" }}>–</span>
-                                          <input type="time" value={task.to} onChange={(e) => setTime(task.id, "to", e.target.value)} style={{ ...inp, minWidth: 90 }} />
-                                        </div>
-                                        {/* Actions */}
-                                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                                          <button onClick={() => delMain(task.id)} style={{ padding: 4, borderRadius: 6, opacity: 0.5, transition: "opacity 0.15s", cursor: "pointer" }}
-                                            onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")} onMouseLeave={(e) => (e.currentTarget.style.opacity = "0.5")}>
-                                            <Trash2 size={13} color="#EF4444" />
-                                          </button>
-                                        </div>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                                <div style={{ padding: "8px 16px", borderTop: "1px solid #F0EEEC", background: "#FAFAF9" }}>
-                                  <button onClick={() => addMain(cat)} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 600, color: "#2563EB", cursor: "pointer" }}>
-                                    <Plus size={12} /> Add Task
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
+                  {planning && <TodayCard picks={picks} label={isToday ? "Today" : `Plan for ${fmtShortDate(state.currentDate)}`} onCycle={cyclePick} onSendBack={(p) => pick(p.rowId, p.chipIdx, false)} onRename={renamePick} onCycleSub={cyclePickSub} />}
 
                   {/* ─── Daily Task Todos ─── */}
                   <DailyTodos
-                    isPast={state.currentDate < getToday()}
+                    isPast={!planning}
+                    viewDate={state.currentDate}
+                    onPick={(id, idx) => pick(id, idx, true)}
                     subTasks={day.subTasks as any}
                     managerNotes={day.managerNotes as any}
                     pendingMeetingsCount={
@@ -2454,43 +1948,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
                     employees={state.employees || []}
                   />
 
-
-
-
-
-
-                </div>
-
-              {/* ═══ GOALS TAB ═══ */}
-              {tab === "goals" && <GoalPanel state={state} onSave={save} />}
-
-              {/* ═══ APP TRACKER TAB ═══ */}
-              {tab === "apptracker" && <AppTrackerPanel state={state} onSave={save} />}
-
-              {/* ═══ CONTENT CREATION TAB ═══ */}
-              {tab === "content" && <ContentCreationPanel state={state} onSave={save} />}
-
-              {/* ═══ HISTORY TAB ═══ */}
-              {tab === "history" && <HistoryView state={state} onGo={(d) => { save({ ...state, currentDate: d }); setTab("tasks"); }} />}
-
-              {/* ═══ PROJECTS TAB ═══ */}
-              {tab === "projects" && <ProjectsPanel state={state} onSave={save} />}
-
-              {/* ═══ EMPLOYEES TAB ═══ */}
-              {tab === "employees" && <EmployeesPanel state={state} onSave={save} />}
-            </div>
-
-            {/* ═══ RIGHT SIDEBAR (Meetings & Events Tracker) ═══ */}
-            <div style={{ width: 320, flexShrink: 0, padding: "28px 32px 28px 0", display: tab === "tasks" ? "block" : "none" }}>
-                <div style={{ position: "sticky", top: 28, display: "flex", flexDirection: "column", gap: 28 }}>
-
-                  {/* Employee Tasks Overview Section */}
-                  <EmployeeTasksSection
-                    employees={state.employees || []}
-                    subTasks={day.subTasks || []}
-                    managerNotes={day.managerNotes || []}
-                    cardStyle={card}
-                  />
+                  <div style={{ height: 28 }} />
 
                   {/* Two Main Categories: Meetings & Events (Ours | Imp) */}
                   {(() => {
@@ -2616,6 +2074,174 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
                       />
                     );
                   })()}
+                  <div style={{ height: 24 }} />
+
+                  {/* Sliding top container */}
+                  <div style={{ marginBottom: 24 }}>
+                    <style>{`
+                  .no-scrollbar::-webkit-scrollbar {
+                    display: none;
+                  }
+                  .no-scrollbar {
+                    -ms-overflow-style: none;
+                    scrollbar-width: none;
+                  }
+                `}</style>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: timelineOpen ? 10 : 0 }}>
+                      <SectionTitle open={timelineOpen} onToggle={toggleTimeline}>Timeline</SectionTitle>
+                      {timelineOpen && (
+                        <button type="button" onClick={() => scrollToSlide(activeSlide === "timeline" ? "tables" : "timeline")} style={{ fontSize: 12, fontWeight: 600, color: "#2563EB", background: "none", border: "none", cursor: "pointer" }}>
+                          {activeSlide === "timeline" ? "Edit" : "Back to timeline"}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Viewport container */}
+                    <div
+                      ref={scrollRef}
+                      onScroll={handleScroll}
+                      className="no-scrollbar"
+                      inert={!timelineOpen}
+                      style={{
+                        display: "flex",
+                        overflowX: "auto",
+                        scrollSnapType: "x mandatory",
+                        gap: 20,
+                        width: "100%",
+                        height: timelineOpen ? viewportHeight : 0,
+                        transition: "height 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
+                        borderRadius: 12
+                      }}
+                    >
+                      {/* Slide 1: Timeline */}
+                      <div ref={timelineRef} style={{ flex: "0 0 100%", width: "100%", scrollSnapAlign: "start", height: "fit-content" }}>
+                        <TimelineView tasks={day.mainTasks} onTaskClick={cycleMain} />
+                      </div>
+
+                      {/* Slide 2: Task Tables */}
+                      <div ref={tablesRef} style={{ flex: "0 0 100%", width: "100%", scrollSnapAlign: "start", height: "fit-content", display: "flex", flexDirection: "column", gap: 16 }}>
+                        {(["Mandatory", "Company", "Misc"] as const).map((cat) => {
+                          const tasks = grouped[cat];
+                          if (!tasks) return null;
+                          return (
+                            <div key={cat}>
+                              <input
+                                value={(state.categoryLabels || {})[cat] || CATLABEL[cat]}
+                                onChange={(e) => setCategoryLabel(cat, e.target.value)}
+                                style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E", marginBottom: 8, background: "transparent", border: "none", outline: "none", width: "100%", padding: 0 }}
+                              />
+
+                              <div style={{ ...card, overflow: "hidden" }}>
+                                <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 16, padding: "8px 16px", background: "#F9FAFB", borderBottom: "1px solid #F0EEEC" }}>
+                                  {["Status", "Task", "Time", ""].map((h, idx) => (
+                                    <span key={idx} style={{ fontSize: 9, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, color: "#A8A29E" }}>{h}</span>
+                                  ))}
+                                </div>
+
+                                {tasks.map((task, i) => {
+                                  const last = i === tasks.length - 1;
+
+                                  return (
+                                    <div key={task.id}>
+                                      {/* Row */}
+                                      <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 16, alignItems: "center", padding: "10px 16px", borderBottom: last ? "none" : "1px solid #F0EEEC" }}>
+                                        {/* Status */}
+                                        <div>
+                                          {task.name.toLowerCase() === "sleep" ? (
+                                            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 10px", borderRadius: 14, fontSize: 11, fontWeight: 600, background: "#F5F5F4", color: "#A8A29E" }}>
+                                              Routine
+                                            </span>
+                                          ) : (
+                                            <button onClick={() => cycleMain(task.id)}
+                                              style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 10px", borderRadius: 14, fontSize: 11, fontWeight: 600, background: SCOLOR[task.status].bg, color: SCOLOR[task.status].fg, transition: "all 0.15s" }}>
+                                              {task.status === "done" ? <CheckCircle2 size={12} /> : task.status === "doing" ? <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#D97706" }} /> : <Circle size={12} />}
+                                              {SLABEL[task.status]}
+                                            </button>
+                                          )}
+                                        </div>
+                                        {/* Name */}
+                                        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                                          <input
+                                            value={task.name}
+                                            onChange={(e) => setMainName(task.id, e.target.value)}
+                                            style={{
+                                              fontSize: 13, fontWeight: 500, color: "#1C1917",
+                                              width: "100%", border: "none", background: "none", padding: "2px 4px",
+                                              borderRadius: 4, outline: "none"
+                                            }}
+                                            onFocus={(e) => (e.target.style.background = "#F3F4F6")}
+                                            onBlur={(e) => (e.target.style.background = "none")}
+                                          />
+                                          {/* Streak badge — Sleep/Workout only */}
+                                          {(task.id === "sleep" || task.id === "workout") && (state.streaks?.[task.id] ?? 0) > 0 && (
+                                            <span title={`${state.streaks[task.id]}-day streak`} style={{ display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0, fontSize: 10, fontWeight: 700, padding: "2px 6px", borderRadius: 10, background: "#FFF7ED", color: "#EA580C" }}>
+                                              <Flame size={11} /> {state.streaks[task.id]}
+                                            </span>
+                                          )}
+                                        </div>
+                                        {/* Time */}
+                                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                          <input type="time" value={task.from} onChange={(e) => setTime(task.id, "from", e.target.value)} style={{ ...inp, minWidth: 90 }} />
+                                          <span style={{ fontSize: 10, color: "#A8A29E" }}>–</span>
+                                          <input type="time" value={task.to} onChange={(e) => setTime(task.id, "to", e.target.value)} style={{ ...inp, minWidth: 90 }} />
+                                        </div>
+                                        {/* Actions */}
+                                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                                          <button onClick={() => delMain(task.id)} style={{ padding: 4, borderRadius: 6, opacity: 0.5, transition: "opacity 0.15s", cursor: "pointer" }}
+                                            onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")} onMouseLeave={(e) => (e.currentTarget.style.opacity = "0.5")}>
+                                            <Trash2 size={13} color="#EF4444" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                                <div style={{ padding: "8px 16px", borderTop: "1px solid #F0EEEC", background: "#FAFAF9" }}>
+                                  <button onClick={() => addMain(cat)} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 600, color: "#2563EB", cursor: "pointer" }}>
+                                    <Plus size={12} /> Add Task
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+
+              {/* ═══ GOALS TAB ═══ */}
+              {tab === "goals" && <GoalPanel state={state} onSave={save} />}
+
+              {/* ═══ APP TRACKER TAB ═══ */}
+              {tab === "apptracker" && <AppTrackerPanel state={state} onSave={save} />}
+
+              {/* ═══ CONTENT CREATION TAB ═══ */}
+              {tab === "content" && <ContentCreationPanel state={state} onSave={save} />}
+
+              {/* ═══ HISTORY TAB ═══ */}
+              {tab === "history" && <HistoryView state={state} onGo={(d) => { save({ ...state, currentDate: d }); setTab("tasks"); }} />}
+
+              {/* ═══ PROJECTS TAB ═══ */}
+              {tab === "projects" && <ProjectsPanel state={state} onSave={save} />}
+
+              {/* ═══ EMPLOYEES TAB ═══ */}
+              {tab === "employees" && (
+                <>
+                  <EmployeeTasksSection employees={state.employees || []} subTasks={day.subTasks || []} managerNotes={day.managerNotes || []} cardStyle={card} />
+                  <div style={{ height: 28 }} />
+                  <EmployeesPanel state={state} onSave={save} />
+                </>
+              )}
+
+              {/* ═══ PROGRESS TAB ═══ */}
+              {tab === "progress" && <ProgressPanel state={state} onGo={(d) => { goToDate(d); setTab("tasks"); }} />}
+            </div>
+
+            {/* ═══ RIGHT SIDEBAR (Goals & Priorities) ═══ */}
+            <div style={{ width: 320, flexShrink: 0, padding: "28px 32px 28px 0", display: tab === "tasks" ? "block" : "none" }}>
+                <div style={{ position: "sticky", top: 28, display: "flex", flexDirection: "column", gap: 28 }}>
 
                   {/* ─── GOAL SECTION (Displayed directly after Tracker) ─── */}
                   <GoalsOverviewSection
@@ -2624,7 +2250,6 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
                     inputStyle={inp}
                     draggedGoal={draggedGoal}
                     setDraggedGoal={setDraggedGoal}
-                    onNavigateToGoals={() => setTab("goals")}
                     onAddGoal={(g) => {
                       const newG: Goal = { ...g, id: "g_" + Date.now() };
                       save({ ...state, goals: [...(state.goals || []), newG] });
@@ -2738,6 +2363,17 @@ function formatDateDisplay(dStr?: string) {
 }
 
 /* ─── Meetings & Events Tracker Section Component ─── */
+/** The one heading used for every block on the Daily Tasks page. */
+function SectionTitle({ open, onToggle, count, children }: { open: boolean; onToggle: () => void; count?: number; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={onToggle} aria-expanded={open} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", padding: 0, cursor: "pointer", color: "#1C1917" }}>
+      {open ? <ChevronDown size={16} color="#78716C" /> : <ChevronRight size={16} color="#78716C" />}
+      <span style={{ fontFamily: "'Fraunces', serif", fontSize: 17, fontWeight: 600 }}>{children}</span>
+      {count !== undefined && <span style={{ fontSize: 13, color: "#78716C", fontVariantNumeric: "tabular-nums" }}>{count}</span>}
+    </button>
+  );
+}
+
 interface MeetingsAndEventsSectionProps {
   currentDate: string;
   meetings: Meeting[];
@@ -2783,9 +2419,6 @@ function MeetingsAndEventsSection({
   const [meetingsOpen, setMeetingsOpen] = useState(true);
   const [eventsOpen, setEventsOpen] = useState(true);
 
-  // Filter dropdowns
-  const [meetingFilter, setMeetingFilter] = useState<"all" | "pending" | "done" | "archived">("all");
-  const [eventFilter, setEventFilter] = useState<"all" | "ours" | "others" | "imp" | "recurring" | "archived">("all");
 
   // ── Meetings Form State ──
   const [showAddMeetingForm, setShowAddMeetingForm] = useState(false);
@@ -3020,11 +2653,9 @@ function MeetingsAndEventsSection({
     return e.date < currentDate && e.status !== "done";
   };
 
-  const effectiveEventFilter = eventFilter;
 
   // Date Scoped lists (Today = only today, Upcoming = today + all after, Archived = past uncompleted, All = all dates)
   const dateScopedMeetings = meetings.filter((m) => {
-    if (meetingFilter === "archived") return isArchivedMeeting(m);
     if (dateScope === "today") return isTodayMeeting(m);
     if (dateScope === "upcoming") return isUpcomingMeeting(m);
     if (dateScope === "archived") return isArchivedMeeting(m);
@@ -3032,7 +2663,6 @@ function MeetingsAndEventsSection({
   });
 
   const dateScopedEvents = events.filter((e) => {
-    if (effectiveEventFilter === "archived") return isArchivedEvent(e);
     if (dateScope === "today") return isTodayEvent(e);
     if (dateScope === "upcoming") return isUpcomingEvent(e);
     if (dateScope === "archived") return isArchivedEvent(e);
@@ -3046,22 +2676,10 @@ function MeetingsAndEventsSection({
   const archivedMeetingsCount = meetings.filter(isArchivedMeeting).length;
   const archivedEventsCount = events.filter(isArchivedEvent).length;
 
-  // Counts based on active date scope
-  const pendingMeetingsCount = dateScopedMeetings.filter((m) => m.status !== "done").length;
-  const doneMeetingsCount = dateScopedMeetings.filter((m) => m.status === "done").length;
 
-  const oursEventsCount = dateScopedEvents.filter((e) => e.category === "Ours").length;
-  const othersEventsCount = dateScopedEvents.filter((e) => e.category === "Others" || e.category === "Imp").length;
-  const recurringEventsCount = dateScopedEvents.filter((e) => e.recurrence === "weekly").length;
 
   // Filtered lists (sorted chronologically: date ascending, then time ascending)
-  const filteredMeetings = dateScopedMeetings
-    .filter((m) => {
-      if (meetingFilter === "pending") return m.status !== "done";
-      if (meetingFilter === "done") return m.status === "done";
-      if (meetingFilter === "archived") return isArchivedMeeting(m);
-      return true;
-    })
+  const filteredMeetings = [...dateScopedMeetings]
     .sort((a, b) => {
       const dateA = a.date || currentDate;
       const dateB = b.date || currentDate;
@@ -3072,14 +2690,7 @@ function MeetingsAndEventsSection({
       return (a.projectId || "").localeCompare(b.projectId || "");
     });
 
-  const filteredEvents = dateScopedEvents
-    .filter((e) => {
-      if (effectiveEventFilter === "ours") return e.category === "Ours";
-      if (effectiveEventFilter === "others" || effectiveEventFilter === "imp") return e.category === "Others" || e.category === "Imp";
-      if (effectiveEventFilter === "recurring") return e.recurrence === "weekly";
-      if (effectiveEventFilter === "archived") return isArchivedEvent(e);
-      return true;
-    })
+  const filteredEvents = [...dateScopedEvents]
     .sort((a, b) => {
       // 1. Re-occurring events MUST be on top!
       const isRecA = a.recurrence === "weekly" ? 1 : 0;
@@ -3112,188 +2723,21 @@ function MeetingsAndEventsSection({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: trackerOpen ? 16 : 0 }}>
-      {/* ── Top Header Toolbar with Minimize Chevron ── */}
-      <div>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: trackerOpen ? 8 : 0 }}>
-          <div
-            onClick={() => setTrackerOpen(!trackerOpen)}
-            style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}
-            title="Click dropdown chevron to toggle Tracker"
-          >
-            <button
-              type="button"
-              style={{
-                background: "none",
-                border: "none",
-                padding: 0,
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                color: "#78716C"
-              }}
-            >
-              {trackerOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            <Calendar size={13} color="#78716C" />
-            <h3 style={{ fontSize: 10, fontWeight: 800, textTransform: "uppercase", letterSpacing: 1.2, color: "#78716C", margin: 0 }}>
-              Tracker
-            </h3>
-            <span
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                padding: "1px 6px",
-                borderRadius: 10,
-                background: "#F5F5F4",
-                color: "#78716C"
-              }}
-            >
-              {dateScopedMeetings.length + dateScopedEvents.length}
-            </span>
-          </div>
-        </div>
-
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <SectionTitle open={trackerOpen} onToggle={() => setTrackerOpen(!trackerOpen)}>Schedule</SectionTitle>
         {trackerOpen && (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: 6,
-              width: "100%",
-              boxSizing: "border-box",
-              marginTop: 4
-            }}
-          >
-            {[
-              {
-                id: "today" as const,
-                label: "Today",
-                count: todayMeetingsCount + todayEventsCount,
-                icon: Calendar,
-                activeColor: "#2563EB",
-                activeBg: "#FFFFFF",
-                activeBorder: "#BFDBFE",
-                badgeBg: "#EFF6FF",
-                badgeColor: "#1D4ED8",
-                badgeBorder: "#DBEAFE",
-                title: "Only today's meetings and events"
-              },
-              {
-                id: "upcoming" as const,
-                label: "Upcoming",
-                count: upcomingMeetingsCount + upcomingEventsCount,
-                icon: Clock,
-                activeColor: "#7C3AED",
-                activeBg: "#FFFFFF",
-                activeBorder: "#DDD6FE",
-                badgeBg: "#F5F3FF",
-                badgeColor: "#6D28D9",
-                badgeBorder: "#EDE9FE",
-                title: "Today and upcoming meetings and events"
-              },
-              {
-                id: "archived" as const,
-                label: "Archived",
-                count: archivedMeetingsCount + archivedEventsCount,
-                icon: Archive,
-                activeColor: "#D97706",
-                activeBg: "#FFFFFF",
-                activeBorder: "#FDE68A",
-                badgeBg: "#FEF3C7",
-                badgeColor: "#B45309",
-                badgeBorder: "#FDE68A",
-                title: "Past uncompleted meetings and events"
-              },
-              {
-                id: "all" as const,
-                label: "All",
-                count: meetings.length + events.length,
-                icon: Layers,
-                activeColor: "#0F172A",
-                activeBg: "#FFFFFF",
-                activeBorder: "#CBD5E1",
-                badgeBg: "#F1F5F9",
-                badgeColor: "#334155",
-                badgeBorder: "#E2E8F0",
-                title: "All meetings and events across all dates"
-              }
-            ].map((tab) => {
-              const isActive = dateScope === tab.id;
-              const IconComp = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setDateScope(tab.id)}
-                  title={tab.title}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "6px 9px",
-                    borderRadius: 8,
-                    border: isActive ? `1.5px solid ${tab.activeBorder}` : "1.5px solid #E7E5E4",
-                    background: isActive ? tab.activeBg : "#FBFBFA",
-                    color: isActive ? tab.activeColor : "#57534E",
-                    boxShadow: isActive ? "0 1px 3px rgba(0,0,0,0.06)" : "none",
-                    cursor: "pointer",
-                    transition: "all 0.15s ease",
-                    boxSizing: "border-box",
-                    minWidth: 0,
-                    width: "100%",
-                    outline: "none"
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isActive) {
-                      e.currentTarget.style.background = "#F5F5F4";
-                      e.currentTarget.style.color = "#1C1917";
-                      e.currentTarget.style.borderColor = "#D6D3D1";
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isActive) {
-                      e.currentTarget.style.background = "#FBFBFA";
-                      e.currentTarget.style.color = "#57534E";
-                      e.currentTarget.style.borderColor = "#E7E5E4";
-                    }
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 5.5, minWidth: 0 }}>
-                    <IconComp size={12} color={isActive ? tab.activeColor : "#78716C"} style={{ flexShrink: 0 }} />
-                    <span
-                      style={{
-                        fontSize: 11,
-                        fontWeight: isActive ? 700 : 600,
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        letterSpacing: "-0.01em"
-                      }}
-                    >
-                      {tab.label}
-                    </span>
-                  </div>
-
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: "1px 5.5px",
-                      borderRadius: 10,
-                      background: isActive ? tab.badgeBg : "#E7E5E4",
-                      color: isActive ? tab.badgeColor : "#78716C",
-                      border: isActive ? `1px solid ${tab.badgeBorder}` : "1px solid transparent",
-                      minWidth: 15,
-                      textAlign: "center",
-                      flexShrink: 0,
-                      lineHeight: "14px",
-                      transition: "all 0.15s ease"
-                    }}
-                  >
-                    {tab.count}
-                  </span>
-                </button>
-              );
-            })}
+          <div style={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
+            {([
+              ["today", "Today", todayMeetingsCount + todayEventsCount],
+              ["upcoming", "Upcoming", upcomingMeetingsCount + upcomingEventsCount],
+              ["archived", "Missed", archivedMeetingsCount + archivedEventsCount],
+              ["all", "All", meetings.length + events.length],
+            ] as const).map(([id, label, n]) => (
+              <button key={id} type="button" aria-pressed={dateScope === id} onClick={() => setDateScope(id)}
+                style={{ fontSize: 12, fontWeight: 600, padding: "4px 10px", borderRadius: 999, border: "none", cursor: "pointer", background: dateScope === id ? "#EFF6FF" : "transparent", color: dateScope === id ? "#2563EB" : "#78716C" }}>
+                {label} {n}
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -3333,7 +2777,7 @@ function MeetingsAndEventsSection({
               >
                 {meetingsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               </button>
-              <span style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.8, color: "#1C1917" }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: "#1C1917" }}>
                 Meetings
               </span>
               <span
@@ -3351,30 +2795,6 @@ function MeetingsAndEventsSection({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              {/* Meeting Status Filter Dropdown */}
-              <select
-                value={meetingFilter}
-                onChange={(e) => setMeetingFilter(e.target.value as any)}
-                style={{
-                  fontSize: 10,
-                  fontWeight: 600,
-                  padding: "2px 6px",
-                  borderRadius: 6,
-                  border: "1px solid #E7E5E4",
-                  background: "#fff",
-                  color: "#78716C",
-                  cursor: "pointer",
-                  outline: "none"
-                }}
-              >
-                <option value="all">All ({dateScopedMeetings.length})</option>
-                <option value="pending">Pending ({pendingMeetingsCount})</option>
-                <option value="done">Done ({doneMeetingsCount})</option>
-                {archivedMeetingsCount > 0 && (
-                  <option value="archived">Archived ({archivedMeetingsCount})</option>
-                )}
-              </select>
-
               {!showAddMeetingForm && (
                 <button
                   onClick={() => {
@@ -3508,7 +2928,7 @@ function MeetingsAndEventsSection({
                         {employees.length === 0 ? (
                           <div style={{ padding: "8px 10px", fontSize: 11, color: "#A8A29E" }}>No employees. Type custom name below.</div>
                         ) : (
-                          employees.map((emp) => {
+                          employees.filter((e) => !e.inactive || selectedEmployeeIds.includes(e.id)).map((emp) => {
                             const isChecked = selectedEmployeeIds.includes(emp.id);
                             return (
                               <label
@@ -3626,11 +3046,9 @@ function MeetingsAndEventsSection({
               {/* Meeting Items List */}
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {filteredMeetings.length === 0 ? (
-                  <div style={{ textAlign: "center", padding: "10px 8px", color: "#A8A29E", border: "1px dashed #E7E5E4", borderRadius: 8 }}>
-                    <p style={{ fontSize: 11, margin: 0, fontWeight: 500 }}>
-                      {dateScopedMeetings.length === 0
-                        ? (dateScope === "all" ? "No meetings scheduled." : dateScope === "archived" ? "No archived meetings." : dateScope === "today" ? "No meetings today." : "No upcoming meetings.")
-                        : "No meetings match this filter."}
+                  <div style={{ color: "#78716C", padding: "2px 0" }}>
+                    <p style={{ fontSize: 12, margin: 0 }}>
+                      {dateScope === "all" ? "No meetings." : dateScope === "archived" ? "No missed meetings." : dateScope === "today" ? "No meetings today." : "No upcoming meetings."}
                     </p>
                   </div>
                 ) : (
@@ -3999,7 +3417,7 @@ function MeetingsAndEventsSection({
               >
                 {eventsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               </button>
-              <span style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.8, color: "#1C1917" }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: "#1C1917" }}>
                 Events
               </span>
               <span
@@ -4008,8 +3426,8 @@ function MeetingsAndEventsSection({
                   fontWeight: 700,
                   padding: "1px 6px",
                   borderRadius: 10,
-                  background: "#F5F3FF",
-                  color: "#7C3AED"
+                  background: "#EFF6FF",
+                  color: "#2563EB"
                 }}
               >
                 {dateScopedEvents.length}
@@ -4017,31 +3435,6 @@ function MeetingsAndEventsSection({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              {/* Event Subcategory Dropdown */}
-              <select
-                value={effectiveEventFilter}
-                onChange={(e) => setEventFilter(e.target.value as any)}
-                style={{
-                  fontSize: 10,
-                  fontWeight: 600,
-                  padding: "2px 6px",
-                  borderRadius: 6,
-                  border: "1px solid #E7E5E4",
-                  background: "#fff",
-                  color: "#78716C",
-                  cursor: "pointer",
-                  outline: "none"
-                }}
-              >
-                <option value="all">All Events ({dateScopedEvents.length})</option>
-                <option value="ours">Ours ({oursEventsCount})</option>
-                <option value="others">Others ({othersEventsCount})</option>
-                <option value="recurring">Re-occurring ({recurringEventsCount})</option>
-                {archivedEventsCount > 0 && (
-                  <option value="archived">Archived ({archivedEventsCount})</option>
-                )}
-              </select>
-
               {!showAddEventForm && (
                 <button
                   onClick={() => {
@@ -4069,77 +3462,6 @@ function MeetingsAndEventsSection({
           {/* Events Content (Collapsible Dropdown Area) */}
           {eventsOpen && (
             <div>
-              {/* Quick Subcategory Pills Toggle */}
-              <div style={{ display: "flex", gap: 4, marginBottom: 10 }}>
-                <button
-                  onClick={() => {
-                    setEventFilter("all");
-                    if (dateScope !== "all" && events.length > dateScopedEvents.length) {
-                      setDateScope("all");
-                    }
-                  }}
-                  style={{
-                    padding: "2px 8px",
-                    borderRadius: 12,
-                    fontSize: 10,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    border: effectiveEventFilter === "all" ? "1px solid #7C3AED" : "1px solid #E7E5E4",
-                    background: effectiveEventFilter === "all" ? "#F5F3FF" : "#fff",
-                    color: effectiveEventFilter === "all" ? "#7C3AED" : "#78716C"
-                  }}
-                >
-                  All ({dateScope === "all" ? events.length : dateScopedEvents.length})
-                </button>
-                <button
-                  onClick={() => setEventFilter("ours")}
-                  style={{
-                    padding: "2px 8px",
-                    borderRadius: 12,
-                    fontSize: 10,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    border: effectiveEventFilter === "ours" ? "1px solid #6366F1" : "1px solid #E7E5E4",
-                    background: effectiveEventFilter === "ours" ? "#EEF2FF" : "#fff",
-                    color: effectiveEventFilter === "ours" ? "#4F46E5" : "#78716C"
-                  }}
-                >
-                  Ours ({oursEventsCount})
-                </button>
-                <button
-                  onClick={() => setEventFilter("others")}
-                  style={{
-                    padding: "2px 8px",
-                    borderRadius: 12,
-                    fontSize: 10,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    border: (effectiveEventFilter === "others" || effectiveEventFilter === "imp") ? "1px solid #F59E0B" : "1px solid #E7E5E4",
-                    background: (effectiveEventFilter === "others" || effectiveEventFilter === "imp") ? "#FEF3C7" : "#fff",
-                    color: (effectiveEventFilter === "others" || effectiveEventFilter === "imp") ? "#D97706" : "#78716C"
-                  }}
-                >
-                  ★ Others ({othersEventsCount})
-                </button>
-                {archivedEventsCount > 0 && (
-                  <button
-                    onClick={() => setEventFilter("archived")}
-                    style={{
-                      padding: "2px 8px",
-                      borderRadius: 12,
-                      fontSize: 10,
-                      fontWeight: 700,
-                      cursor: "pointer",
-                      border: effectiveEventFilter === "archived" ? "1px solid #DC2626" : "1px solid #E7E5E4",
-                      background: effectiveEventFilter === "archived" ? "#FEF2F2" : "#fff",
-                      color: effectiveEventFilter === "archived" ? "#DC2626" : "#78716C"
-                    }}
-                  >
-                    Archived ({archivedEventsCount})
-                  </button>
-                )}
-              </div>
-
               {/* Add Event Form */}
               {showAddEventForm && (
                 <div style={{ ...cardStyle, padding: 12, marginBottom: 12, display: "flex", flexDirection: "column", gap: 10, width: "100%", boxSizing: "border-box" }}>
@@ -4317,11 +3639,9 @@ function MeetingsAndEventsSection({
               {/* Event Items List */}
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {filteredEvents.length === 0 ? (
-                  <div style={{ textAlign: "center", padding: "10px 8px", color: "#A8A29E", border: "1px dashed #E7E5E4", borderRadius: 8 }}>
-                    <p style={{ fontSize: 11, margin: 0, fontWeight: 500 }}>
-                      {dateScopedEvents.length === 0
-                        ? (dateScope === "all" ? "No events scheduled." : dateScope === "archived" ? "No archived events." : dateScope === "today" ? "No events today." : "No upcoming events.")
-                        : "No events in this category."}
+                  <div style={{ color: "#78716C", padding: "2px 0" }}>
+                    <p style={{ fontSize: 12, margin: 0 }}>
+                      {dateScope === "all" ? "No events." : dateScope === "archived" ? "No missed events." : dateScope === "today" ? "No events today." : "No upcoming events."}
                     </p>
                     {events.length > 0 && dateScope === "upcoming" && (
                       <button
@@ -4959,7 +4279,6 @@ interface GoalsOverviewSectionProps {
   inputStyle: React.CSSProperties;
   draggedGoal: string | null;
   setDraggedGoal: (id: string | null) => void;
-  onNavigateToGoals: () => void;
   onAddGoal: (goal: Omit<Goal, "id">) => void;
   onUpdateGoal: (id: string, updates: Partial<Goal>) => void;
   onDeleteGoal: (id: string) => void;
@@ -5002,14 +4321,12 @@ function GoalsOverviewSection({
   inputStyle,
   draggedGoal,
   setDraggedGoal,
-  onNavigateToGoals,
   onAddGoal,
   onUpdateGoal,
   onDeleteGoal,
   onReorderGoals,
 }: GoalsOverviewSectionProps) {
   const [goalsOpen, setGoalsOpen] = useState(false);
-  const [filter, setFilter] = useState<"all" | "in_progress" | "completed">("all");
   const [showAddForm, setShowAddForm] = useState(false);
   const [form, setForm] = useState({ title: "", target: "", current: "", unit: "", color: GOAL_COLORS[0] });
 
@@ -5041,18 +4358,9 @@ function GoalsOverviewSection({
     setEditingId(null);
   };
 
-  const completedCount = goals.filter((g) => g.current >= g.target).length;
-  const inProgressCount = goals.length - completedCount;
-
-  const filteredGoals = goals.filter((g) => {
-    if (filter === "completed") return g.current >= g.target;
-    if (filter === "in_progress") return g.current < g.target;
-    return true;
-  });
-
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, borderTop: "1px solid #E7E5E4", paddingTop: 18, marginTop: 16 }}>
-      {/* ── Top Header Toolbar matching Tracker ── */}
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, }}>
+      {/* ── Header ── */}
       <div
         style={{
           display: "flex",
@@ -5061,77 +4369,9 @@ function GoalsOverviewSection({
           marginBottom: goalsOpen ? 4 : 0,
         }}
       >
-        <div
-          onClick={() => setGoalsOpen(!goalsOpen)}
-          style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}
-          title="Click dropdown chevron to toggle Goals"
-        >
-          <button
-            type="button"
-            style={{
-              background: "none",
-              border: "none",
-              padding: 0,
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              color: "#78716C",
-            }}
-          >
-            {goalsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          </button>
-          <Target size={13} color="#2563EB" />
-          <h3
-            style={{
-              fontSize: 10,
-              fontWeight: 800,
-              textTransform: "uppercase",
-              letterSpacing: 1.2,
-              color: "#78716C",
-              margin: 0,
-            }}
-          >
-            Goals
-          </h3>
-          <span
-            style={{
-              fontSize: 10,
-              fontWeight: 700,
-              padding: "1px 6px",
-              borderRadius: 10,
-              background: "#EFF6FF",
-              color: "#2563EB",
-            }}
-          >
-            {goals.length}
-          </span>
-        </div>
+        <SectionTitle open={goalsOpen} onToggle={() => setGoalsOpen(!goalsOpen)} count={goals.length}>Goals</SectionTitle>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {/* Filter Dropdown */}
-          <select
-            value={filter}
-            onChange={(e) => {
-              setFilter(e.target.value as any);
-              if (!goalsOpen) setGoalsOpen(true);
-            }}
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              padding: "3px 8px",
-              borderRadius: 7,
-              border: "1px solid #E7E5E4",
-              background: "#FAFAF9",
-              color: "#1C1917",
-              cursor: "pointer",
-              outline: "none",
-            }}
-          >
-            <option value="all">All ({goals.length})</option>
-            <option value="in_progress">In Progress ({inProgressCount})</option>
-            <option value="completed">Completed ({completedCount})</option>
-          </select>
-
           {!showAddForm && (
             <button
               onClick={() => {
@@ -5155,21 +4395,6 @@ function GoalsOverviewSection({
             </button>
           )}
 
-          <button
-            onClick={onNavigateToGoals}
-            style={{
-              background: "none",
-              border: "none",
-              color: "#78716C",
-              cursor: "pointer",
-              padding: "2px 4px",
-              display: "flex",
-              alignItems: "center",
-            }}
-            title="Open Goal Tracker page"
-          >
-            <ExternalLink size={12} />
-          </button>
         </div>
       </div>
 
@@ -5295,7 +4520,7 @@ function GoalsOverviewSection({
           )}
 
           {/* Goal Cards List */}
-          {filteredGoals.length === 0 ? (
+          {goals.length === 0 ? (
             <div
               style={{
                 textAlign: "center",
@@ -5307,11 +4532,11 @@ function GoalsOverviewSection({
             >
               <Target size={18} style={{ margin: "0 auto 4px", opacity: 0.4 }} />
               <p style={{ fontSize: 11, margin: 0 }}>
-                {goals.length === 0 ? "No goals created yet." : "No goals match this filter."}
+                No goals yet.
               </p>
             </div>
           ) : (
-            filteredGoals.map((goal) => {
+            goals.map((goal) => {
               const pct = Math.min(100, Math.round((goal.current / goal.target) * 100)) || 0;
               const isEditing = editingId === goal.id;
 
@@ -5696,8 +4921,14 @@ function parseTaskChip(input: string): TaskChip {
 
 /* ─── Daily Todos ─── */
 
+function OldLabel({ since }: { since: string }) {
+  return <span title="When this card was first added. Newer tasks may have joined it since." style={{ fontSize: 11, fontWeight: 600, color: "#B45309", whiteSpace: "nowrap" }}>old · since {fmtShortDate(since)}</span>;
+}
+
 function DailyTodos({
   isPast,
+  viewDate,
+  onPick,
   subTasks,
   managerNotes,
   pendingMeetingsCount,
@@ -5764,7 +4995,15 @@ function DailyTodos({
   projects: Project[];
   employees: Employee[];
   isPast?: boolean;
+  viewDate: string;
+  onPick: (id: string, chipIdx: number) => void;
 }) {
+  // Later stays closed until you open it; the choice is remembered in this browser.
+  const [laterOpen, setLaterOpen] = useState(() => typeof window !== "undefined" && localStorage.getItem("devmate_later_open") === "1");
+  const toggleLater = () => setLaterOpen((v) => { try { localStorage.setItem("devmate_later_open", v ? "0" : "1"); } catch {} return !v; });
+  const showList = isPast || laterOpen;
+  const groups = laterGroups({ subTasks } as DayData, viewDate);
+  const laterCount = groups.reduce((n, g) => n + g.count, 0);
   const [todoTab, setTodoTab] = useState<"daily" | "manager">("daily");
   const [notesFor, setNotesFor] = useState<{ id: string; title: string } | null>(null);
   const [notesDraft, setNotesDraft] = useState("");
@@ -5869,7 +5108,7 @@ function DailyTodos({
   };
 
   const empFilter = empAtStart >= 0 ? taskInput.slice(empAtStart + 1).split(" ")[0].toLowerCase() : "";
-  const filteredEmployees = employees.filter(em => em.name.toLowerCase().includes(empFilter));
+  const filteredEmployees = employees.filter(em => !em.inactive && em.name.toLowerCase().includes(empFilter));
 
   const queueChip = () => {
     const raw = taskInput.trim();
@@ -5975,15 +5214,12 @@ function DailyTodos({
     <div style={{ marginTop: 20 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, borderBottom: "1px solid #F0EEEC", paddingBottom: 0 }}>
         <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
-          <div style={{
-            fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1,
-            color: "#1C1917",
-            borderBottom: "2px solid #2563EB",
-            padding: "0 8px 6px",
-          }}>
-            Zain&apos;s Todos
-          </div>
-          {addingSection ? (
+          {isPast ? (
+            <h2 style={{ fontFamily: "'Fraunces', serif", fontSize: 17, fontWeight: 600, margin: "0 0 8px" }}>Tasks</h2>
+          ) : (
+            <div style={{ marginBottom: 8 }}><SectionTitle open={laterOpen} onToggle={toggleLater} count={laterCount}>Later</SectionTitle></div>
+          )}
+          {!showList ? null : addingSection ? (
             <div style={{ display: "inline-flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
               <input
                 autoFocus
@@ -6020,7 +5256,7 @@ function DailyTodos({
         {pendingCount > 0 && (
           <button
             onClick={onDoneForToday}
-            title={`Carry ${pendingCount} pending item${pendingCount > 1 ? 's' : ''} to ${isPast ? 'today' : 'tomorrow'}`}
+            title={`Move everything unfinished to ${isPast ? "today" : "tomorrow"}`}
             style={{
               display: "inline-flex", alignItems: "center", gap: 6,
               padding: "6px 14px", borderRadius: 8, marginBottom: 6,
@@ -6033,7 +5269,6 @@ function DailyTodos({
             onMouseLeave={(e) => { e.currentTarget.style.background = "#fff"; }}
           >
             Done For Today
-            <span style={{ background: "#F5F5F4", color: "#78716C", borderRadius: 10, padding: "2px 6px", fontSize: 10, fontWeight: 700 }}>{pendingCount}</span>
           </button>
         )}
       </div>
@@ -6161,7 +5396,7 @@ function DailyTodos({
               ref={taskInputRef}
               id="daily-task-input"
               type="text"
-              placeholder="Assign Task… e.g. Events (Luma | MeetUp | WhatsApp) or type @   (press N from anywhere)"
+              placeholder="Add a task to Later" title="Type @ to choose a person. Use | between sub-tasks. Press N from anywhere to start typing."
               value={taskInput}
               onChange={handleTaskInputChange}
               onKeyDown={(e) => {
@@ -6254,7 +5489,13 @@ function DailyTodos({
         </div>
       )}
 
-      {currentList.length > 0 && (
+      {!showList && groups.length > 0 && (
+        <button type="button" onClick={toggleLater} style={{ display: "flex", flexWrap: "wrap", gap: "4px 16px", background: "none", border: "none", padding: "2px 0", cursor: "pointer", fontSize: 13, color: "#57534E", textAlign: "left" }}>
+          {groups.map((g) => <span key={g.name}>{g.name.charAt(0) + g.name.slice(1).toLowerCase()} <span style={{ color: "#A8A29E", fontVariantNumeric: "tabular-nums" }}>{g.count}</span></span>)}
+        </button>
+      )}
+
+      {showList && currentList.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {currentList.map((item, index) => {
             const isSection = !!(item as any).isSection;
@@ -6264,6 +5505,8 @@ function DailyTodos({
             const isChipTask = chips && chips.length > 0;
             const isDragging = dragIdx === index;
             const isOver = dragOver === index;
+            const waited = isPast || isSection || overallStatus === "done" ? 0 : daysWaiting(item, viewDate);
+            if (!isPast && !isChipTask && !isSection && (item as SubTask).pickedOn === viewDate) return null; // shown under Today
 
             // ── Section heading row ──
             if (isSection) {
@@ -6382,6 +5625,7 @@ function DailyTodos({
                   >
                     {/* Chips */}
                     {chips!.map((chip, idx) => {
+                      if (!isPast && chip.pickedOn === viewDate) return null; // shown under Today
                       const hasSubtasks = !!(chip.subtasks && chip.subtasks.length > 0);
                       const totalSub = hasSubtasks ? chip.subtasks!.length : 0;
                       const doneSub = hasSubtasks ? chip.subtasks!.filter((st) => st.status === "done").length : 0;
@@ -6447,14 +5691,6 @@ function DailyTodos({
                           ) : (
                             <>
                               <div
-                                data-subtask-trigger="true"
-                                onClick={() => {
-                                  if (hasSubtasks) {
-                                    setOpenSubtaskPopover(isOpenPopover ? null : { id: item.id, chipIdx: idx });
-                                  } else {
-                                    todoTab === "daily" ? onCycleSubChip(item.id, idx) : onCycleNoteChip(item.id, idx);
-                                  }
-                                }}
                                 style={{
                                   display: "inline-flex", alignItems: "center", gap: 5,
                                   background: cs.bg, border: `1px solid ${cs.border}`,
@@ -6463,27 +5699,23 @@ function DailyTodos({
                                   cursor: "pointer", transition: "all 0.2s", userSelect: "none",
                                 }}
                               >
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    todoTab === "daily" ? onCycleSubChip(item.id, idx) : onCycleNoteChip(item.id, idx);
-                                  }}
-                                  title="Click to cycle: Not Started ➔ Doing ➔ Done"
-                                  style={{ background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex", alignItems: "center" }}
-                                >
-                                  <span style={{ width: 7, height: 7, borderRadius: "50%", background: cs.dot, flexShrink: 0, ...(effectiveStatus === "done" ? { boxShadow: `0 0 0 2px ${cs.dot}40` } : effectiveStatus === "doing" ? { boxShadow: `0 0 0 2px ${cs.dot}40` } : {}) }} />
-                                </button>
+                                <StatusCircle status={effectiveStatus} size={13} name={chip.text} onClick={() => (todoTab === "daily" ? onCycleSubChip(item.id, idx) : onCycleNoteChip(item.id, idx))} />
                                 <span
-                                  style={{ textDecoration: effectiveStatus === "done" ? "line-through" : "none" }}
-                                  onDoubleClick={(e) => { e.stopPropagation(); setEditingChip({ id: item.id, idx }); setEditingChipText(chip.text); }}
-                                  title="Double-click to rename"
+                                  style={{ textDecoration: effectiveStatus === "done" ? "line-through" : "none", cursor: "text" }}
+                                  onClick={(e) => { e.stopPropagation(); setEditingChip({ id: item.id, idx }); setEditingChipText(chip.text); }}
+                                  title="Click to edit"
                                 >
                                   {chip.text}
                                 </span>
                                 {hasSubtasks ? (
-                                  <span
+                                  <button
+                                    type="button"
+                                    data-subtask-trigger="true"
+                                    title="Show sub-tasks"
+                                    aria-expanded={isOpenPopover}
+                                    onClick={(e) => { e.stopPropagation(); setOpenSubtaskPopover(isOpenPopover ? null : { id: item.id, chipIdx: idx }); }}
                                     style={{
-                                      display: "inline-flex", alignItems: "center", gap: 2,
+                                      display: "inline-flex", alignItems: "center", gap: 2, border: "none", cursor: "pointer",
                                       fontSize: 10, fontWeight: 700,
                                       background: effectiveStatus === "done" ? "#DCFCE7" : "#E2E8F0",
                                       color: effectiveStatus === "done" ? "#15803D" : "#475569",
@@ -6492,7 +5724,7 @@ function DailyTodos({
                                   >
                                     {doneSub}/{totalSub}
                                     <ChevronDown size={10} style={{ transform: isOpenPopover ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
-                                  </span>
+                                  </button>
                                 ) : (
                                   <button
                                     data-subtask-trigger="true"
@@ -6520,6 +5752,17 @@ function DailyTodos({
                                   </button>
                                 )}
                               </div>
+                              {!isPast && effectiveStatus !== "done" && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); onPick(item.id, idx); }}
+                                  aria-label={`Do ${chip.text} today`}
+                                  title="Do today"
+                                  style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px", background: cs.bg, color: "#2563EB", borderTop: `1px solid ${cs.border}`, borderBottom: `1px solid ${cs.border}`, borderLeft: `1px solid ${cs.border}`, borderRight: "none", cursor: "pointer" }}
+                                >
+                                  <ArrowUp size={12} strokeWidth={2.5} />
+                                </button>
+                              )}
                               <button
                                 onClick={(e) => { e.stopPropagation(); onDeleteChip(item.id, todoTab, idx); }}
                                 title="Remove this task"
@@ -6656,11 +5899,11 @@ function DailyTodos({
                                           />
                                         ) : (
                                           <span
-                                            onDoubleClick={() => {
+                                            onClick={() => {
                                               setEditingSubtask({ id: item.id, chipIdx: idx, subIdx: sIdx });
                                               setEditingSubtaskText(st.text);
                                             }}
-                                            title="Double-click to rename"
+                                            title="Click to edit"
                                             style={{
                                               fontSize: 12,
                                               fontWeight: 500,
@@ -6796,6 +6039,7 @@ function DailyTodos({
                         </button>
                       )}
                     </div>
+                    {waited > OLD_AFTER_DAYS && <OldLabel since={rowSince(item)!} />}
                   </div>
                 ) : (
                   /* Plain task (no chips) */
@@ -6840,15 +6084,19 @@ function DailyTodos({
                         />
                       ) : (
                         <span
-                          onDoubleClick={() => { setEditingChip({ id: item.id, idx: -1 }); setEditingChipText((item as any).text || (item as any).content || ""); }}
+                          onClick={() => { setEditingChip({ id: item.id, idx: -1 }); setEditingChipText((item as any).text || (item as any).content || ""); }}
                           style={{ fontSize: 13, fontWeight: 500, flex: 1, color: overallStatus === "done" ? "#A8A29E" : "#44403C", textDecoration: overallStatus === "done" ? "line-through" : "none", cursor: "text" }}
-                          title="Double-click to edit"
+                          title="Click to edit"
                         >
                           {(item as any).text || (item as any).content || "Empty task"}
                         </span>
                       )}
                     </div>
 
+                    {waited > OLD_AFTER_DAYS && <OldLabel since={rowSince(item)!} />}
+                    {!isPast && overallStatus !== "done" && (
+                      <button type="button" onClick={() => onPick(item.id, -1)} aria-label="Do today" title="Do today" style={{ display: "flex", padding: 3, background: "none", border: "none", cursor: "pointer", color: "#2563EB" }}><ArrowUp size={14} strokeWidth={2.5} /></button>
+                    )}
                     {/* Employee tag for plain task aligned horizontally */}
                     <div>
                       {editingEmployee === item.id ? (

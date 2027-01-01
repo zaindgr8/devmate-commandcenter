@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Plus, Trash2, Pencil, Check, X, Folders } from "lucide-react";
+import { useReorder } from "@/lib/useReorder";
 import { AppState, Project } from "@/lib/types";
 
 const PRESET_COLORS = [
@@ -62,6 +63,7 @@ export default function ProjectsPanel({
   };
 
   const cancelEdit = () => setEditingId(null);
+  const order = useReorder(projects, (next) => onSave({ ...state, projects: next }));
 
   const card: React.CSSProperties = {
     background: "#fff",
@@ -160,8 +162,10 @@ export default function ProjectsPanel({
           {projects.map((p) => (
             <div
               key={p.id}
+              {...order.row(p.id, editingId !== p.id)}
               style={{
                 ...card,
+                ...order.look(p.id),
                 padding: "12px 16px",
                 display: "flex",
                 alignItems: "center",
@@ -171,6 +175,7 @@ export default function ProjectsPanel({
               onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "0 4px 12px rgba(28,25,23,0.07)")}
               onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "0 1px 2px rgba(28,25,23,0.04)")}
             >
+              {order.grip(p.id, p.name)}
               {editingId === p.id ? (
                 <>
                   {/* Edit colour */}
@@ -224,7 +229,7 @@ export default function ProjectsPanel({
               ) : (
                 <>
                   <div style={{ width: 12, height: 12, borderRadius: "50%", background: p.color, flexShrink: 0 }} />
-                  <span style={{ flex: 1, fontSize: 13, fontWeight: 500, color: "#1C1917" }}>{p.name}</span>
+                  <span onClick={() => startEdit(p)} title="Click to edit" style={{ flex: 1, fontSize: 13, fontWeight: 500, color: "#1C1917", cursor: "text" }}>{p.name}</span>
                   <div style={{
                     fontSize: 10, fontWeight: 600, padding: "2px 8px", borderRadius: 20,
                     background: p.color + "18", color: p.color, letterSpacing: 0.4,

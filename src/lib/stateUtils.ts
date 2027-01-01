@@ -1,4 +1,5 @@
 import { AppState, DayData, MainTask } from "./types";
+import { rollOver } from "./today";
 
 const defaultMainTasks = (): MainTask[] => [
   { id: "sleep", category: "Mandatory", name: "Sleep", status: "not_started", from: "01:00", to: "07:00", goalLink: "" },
@@ -104,7 +105,7 @@ export function normalizeState(parsed: AppState): AppState {
   if (!parsed.recurringEvents) parsed.recurringEvents = [];
   if (!parsed.priorities) parsed.priorities = [];
   if (!parsed.priorityCategories) parsed.priorityCategories = [];
-  return cleanStateOfFatima(parsed);
+  return rollOver(cleanStateOfFatima(parsed), td);
 }
 
 /**

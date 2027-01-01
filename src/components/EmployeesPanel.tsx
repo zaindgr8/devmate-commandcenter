@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Plus, Trash2, Pencil, Check, X, Users } from "lucide-react";
+import { useReorder } from "@/lib/useReorder";
 import { AppState, Employee } from "@/lib/types";
 
 const AVATAR_COLORS = [
@@ -32,6 +33,12 @@ export default function EmployeesPanel({
 }) {
   const employees: Employee[] = state.employees || [];
 
+  const [showInactive, setShowInactive] = useState(false);
+  const shown = employees.filter((e) => !!e.inactive === showInactive);
+  const activeCount = employees.filter((e) => !e.inactive).length;
+  const setInactive = (id: string, inactive: boolean) =>
+    onSave({ ...state, employees: employees.map((e) => (e.id === id ? { ...e, inactive: inactive || undefined } : e)) });
+
   const [newName, setNewName] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
@@ -42,6 +49,7 @@ export default function EmployeesPanel({
     const emp: Employee = { id: "emp_" + Date.now(), name };
     onSave({ ...state, employees: [...employees, emp] });
     setNewName("");
+    setShowInactive(false);
   };
 
   const deleteEmployee = (id: string) => {
@@ -67,6 +75,7 @@ export default function EmployeesPanel({
   };
 
   const cancelEdit = () => setEditingId(null);
+  const order = useReorder(employees, (next) => onSave({ ...state, employees: next }), shown);
 
   const card: React.CSSProperties = {
     background: "#fff",
@@ -85,7 +94,7 @@ export default function EmployeesPanel({
         <div>
           <h1 style={{ fontSize: 20, fontWeight: 700, fontFamily: "'Fraunces', serif" }}>Employees</h1>
           <p style={{ fontSize: 12, color: "#A8A29E", marginTop: 2 }}>
-            {employees.length} employee{employees.length !== 1 ? "s" : ""} — these appear in the @ dropdown when assigning tasks
+            Active people appear in the @ list when you assign a task.
           </p>
         </div>
       </div>
@@ -121,21 +130,32 @@ export default function EmployeesPanel({
         </div>
       </div>
 
+      <div style={{ display: "flex", gap: 4, marginBottom: 12 }}>
+        {([[false, "Active", activeCount], [true, "Inactive", employees.length - activeCount]] as const).map(([v, label, n]) => (
+          <button key={label} type="button" aria-pressed={showInactive === v} onClick={() => setShowInactive(v)}
+            style={{ fontSize: 12, fontWeight: 600, padding: "5px 12px", borderRadius: 999, border: "none", cursor: "pointer", background: showInactive === v ? "#EFF6FF" : "transparent", color: showInactive === v ? "#2563EB" : "#78716C" }}>
+            {label} {n}
+          </button>
+        ))}
+      </div>
+
       {/* List */}
-      {employees.length === 0 ? (
+      {shown.length === 0 ? (
         <div style={{ textAlign: "center", padding: "48px 0", color: "#A8A29E" }}>
           <Users size={36} style={{ margin: "0 auto 12px", opacity: 0.25 }} />
-          <p style={{ fontSize: 13 }}>No employees yet. Add one above.</p>
+          <p style={{ fontSize: 13 }}>{showInactive ? "Nobody is inactive. Use “Set inactive” on someone who no longer works with you." : "No active employees. Add one above."}</p>
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {employees.map((emp) => {
+          {shown.map((emp) => {
             const color = avatarColor(emp.name);
             return (
               <div
                 key={emp.id}
+              {...order.row(emp.id, editingId !== emp.id)}
                 style={{
                   ...card,
+                ...order.look(emp.id),
                   padding: "12px 16px",
                   display: "flex",
                   alignItems: "center",
@@ -145,6 +165,7 @@ export default function EmployeesPanel({
                 onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "0 4px 12px rgba(28,25,23,0.07)")}
                 onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "0 1px 2px rgba(28,25,23,0.04)")}
               >
+                {order.grip(emp.id, emp.name)}
                 {/* Avatar */}
                 <div style={{
                   width: 32, height: 32, borderRadius: "50%", background: color,
@@ -176,13 +197,11 @@ export default function EmployeesPanel({
                   </>
                 ) : (
                   <>
-                    <span style={{ flex: 1, fontSize: 13, fontWeight: 500, color: "#1C1917" }}>{emp.name}</span>
-                    <span style={{
-                      fontSize: 11, fontWeight: 600, color: "#8B5CF6",
-                      background: "#F5F3FF", padding: "2px 8px", borderRadius: 20,
-                    }}>
-                      @{emp.name}
-                    </span>
+                    <span onClick={() => startEdit(emp)} title="Click to edit" style={{ flex: 1, fontSize: 13, fontWeight: 500, color: "#1C1917", cursor: "text" }}>{emp.name}</span>
+                    <button type="button" onClick={() => setInactive(emp.id, !emp.inactive)}
+                      style={{ fontSize: 11, fontWeight: 600, color: "#57534E", background: "#F5F5F4", border: "none", padding: "4px 10px", borderRadius: 20, cursor: "pointer" }}>
+                      {emp.inactive ? "Set active" : "Set inactive"}
+                    </button>
                     <button
                       onClick={() => startEdit(emp)}
                       style={{ padding: 6, borderRadius: 8, opacity: 0.5, cursor: "pointer", transition: "opacity 0.15s" }}

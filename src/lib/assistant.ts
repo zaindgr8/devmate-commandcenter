@@ -5,6 +5,7 @@
    ───────────────────────────────────────────────────────────────────────────── */
 import { AppState, ContentIdea, ContentPlatform, EventCategory, EventItem, Meeting, Priority, PriorityCategory, SubTask } from "./types";
 import { createDayData, to12h } from "./stateUtils";
+import { setPicked, TODAY_FULL } from "./today";
 
 export type AssistantActionType =
   | "add_task"
@@ -28,6 +29,7 @@ export interface AssistantAction {
   weekly?: boolean;
   platform?: string;  // Instagram | YouTube | LinkedIn
   link?: string;
+  today?: boolean;    // add_task: also put it under Today (max 3)
 }
 
 export interface AssistantContext {
@@ -57,7 +59,7 @@ export function buildAssistantContext(state: AppState): AssistantContext {
       items: (state.priorities || []).filter((p) => p.categoryId === c.id).map((p) => p.text),
     })),
     projects: (state.projects || []).map((p) => p.name),
-    employees: (state.employees || []).map((e) => e.name),
+    employees: (state.employees || []).filter((e) => !e.inactive).map((e) => e.name),
   };
 }
 
@@ -99,7 +101,13 @@ export function applyAssistantActions(state: AppState, actions: AssistantAction[
             const card: SubTask = { id: uid("t"), parentId: "", text, status: "not_started", employee: group || undefined, chips: [chip] };
             day.subTasks.push(card);
           }
-          done.push(`Task “${text}”${group ? ` → @${group}` : ""}${prettyDate(date)}`);
+          let where = "";
+          if (a.today) {
+            const row = idx !== -1 ? day.subTasks[idx] : day.subTasks.at(-1)!;
+            try { s.days[date] = setPicked(day, date, row.id, row.chips!.length - 1, true); where = " · Today"; }
+            catch { where = ` · in Later. ${TODAY_FULL}`; }
+          }
+          done.push(`Task “${text}”${group ? ` → @${group}` : ""}${prettyDate(date)}${where}`);
           break;
         }
         case "add_meeting": {

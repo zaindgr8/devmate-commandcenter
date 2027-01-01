@@ -35,6 +35,17 @@ The easiest way to deploy your Next.js app is to use the [Vercel Platform](https
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
 
+## How a day works
+
+- **Today** holds up to 3 open tasks that you pick from **Later** with the ↑ button. Nothing is picked for you.
+- **Later** is every other open task. It stays closed until you open it.
+- **Done For Today** moves unfinished tasks to the next day's Later. If you forget, they move by themselves when the next day starts. Finished tasks stay on the day they were finished.
+- Click a circle to change status (not started, doing, done). Click text to edit it.
+- Each priority can hold a list of sub categories. Employees set to inactive are no longer offered when assigning.
+- **Progress** shows tasks finished per day, movement on goals, and what has waited longest.
+
+The rules live in `src/lib/today.ts` and `src/lib/progress.ts`. Claude and Muse use the same rules: send `today: true` or `today: false` on a task.
+
 ## MCP server (Claude and Muse)
 
 `mcp/server.mts` lets an AI app read and edit the Command Center. It runs on this Mac over stdio, so the web app does not need to be running.

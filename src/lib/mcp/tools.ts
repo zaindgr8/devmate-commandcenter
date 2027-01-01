@@ -7,7 +7,7 @@ import type { Store } from "./store";
 
 const fields = {
   title: z.string().optional().describe("Name or text of the item"),
-  status: z.string().optional().describe("task/meeting/event/daily_block/manager_note: not_started, doing, done. priority: not_started, pending, top, done. content_idea: idea, script, shoot, edit, ready, posted (=done), archived"),
+  status: z.string().optional().describe("task/meeting/event/daily_block/manager_note: not_started, doing, done. priority: not_started, pending, top, done. content_idea: idea, script, shoot, edit, ready, posted (=done), archived. employee: active, inactive"),
   date: z.string().optional().describe("YYYY-MM-DD. Changing it moves the item to that day. For content_idea it is the target date"),
   time: z.string().optional().describe("e.g. 3pm or 15:00"),
   end_time: z.string().optional().describe("daily_block only"),
@@ -24,6 +24,8 @@ const fields = {
   current: z.number().optional().describe("goal progress"),
   target: z.number().optional().describe("goal target"),
   unit: z.string().optional(),
+  subs: z.array(z.object({ text: z.string(), status: z.string().optional().describe("not_started, doing, done") })).optional().describe("priority only: the full list of sub categories under it. Send every one that should stay"),
+  today: z.boolean().optional().describe("task only: true puts it in Today (at most 3 open), false sends it back to Later. In update_item, send it alone"),
 };
 const text = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v) }] });
 const READ = { readOnlyHint: true, openWorldHint: false };
@@ -31,9 +33,10 @@ const READ = { readOnlyHint: true, openWorldHint: false };
 export function createMcpServer(store: Store): McpServer {
   const server = new McpServer({ name: "command-center", version: "1.0.0" }, {
     instructions:
-      "The user's personal Command Center: daily tasks, meetings, events, priorities (Category > item), content ideas and goals. " +
+      "The user's personal Command Center: daily tasks, meetings, events, priorities (Category > item > sub categories), content ideas and goals. " +
       "Call get_dashboard first: it gives today's date and the ids that update_item and delete_item need. " +
       "Dates are YYYY-MM-DD; show times in 12-hour form (3:00 PM). Task groups are written @Name. " +
+      "Tasks marked today:true are the user's Today list (at most 3 open); every other open task is in Later. Put a task in Today only when the user asks. " +
       "Only change priority statuses when the user asks. Delete only what the user asked to delete.",
   });
 

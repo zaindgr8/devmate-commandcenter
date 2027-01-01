@@ -10,6 +10,9 @@ import {
   ContentStage,
 } from "@/lib/types";
 import { getToday } from "@/lib/stateUtils";
+import type { Status } from "@/lib/types";
+import EditableText from "./EditableText";
+import StatusCircle from "./StatusCircle";
 import {
   PenTool,
   CheckCircle2,
@@ -30,7 +33,6 @@ import {
   Archive,
   RotateCcw,
   Eye,
-  Circle,
 } from "lucide-react";
 
 /* ─── constants ─── */
@@ -71,6 +73,9 @@ const PLATFORM_COLOR: Record<ContentPlatform, string> = {
 };
 
 const ACTIVE_STAGES: ContentStage[] = ["idea", "script", "shoot", "edit", "ready"];
+
+// The circle: an idea is not started, anything in production is doing, posted is done.
+const statusOf = (stage: ContentStage): Status => (stage === "posted" ? "done" : stage === "idea" ? "not_started" : "doing");
 
 /* ─── helpers ─── */
 
@@ -222,7 +227,10 @@ export default function ContentCreationPanel({
   const accent = PLATFORM_COLOR[platform];
   const mine = ideas.filter((i) => i.platform === platform);
   const active = mine.filter((i) => ACTIVE_STAGES.includes(i.stage));
-  const queue = stageFilter === "all" ? active : active.filter((i) => i.stage === stageFilter);
+  // Ideas finished today stay in place, in green, until the day ends. Then they are only under Done.
+  const doneToday = (i: ContentIdea) => i.stage === "posted" && i.postedDate === getToday();
+  const queue = stageFilter === "all" ? mine.filter((i) => ACTIVE_STAGES.includes(i.stage) || doneToday(i)) : active.filter((i) => i.stage === stageFilter);
+  const nextUp = queue.find((i) => i.stage !== "posted")?.id;
   const posted = mine
     .filter((i) => i.stage === "posted")
     .sort((a, b) => (b.postedDate || "").localeCompare(a.postedDate || ""));
@@ -348,6 +356,20 @@ export default function ContentCreationPanel({
     setOpenId(null);
   };
 
+  const markNotStarted = (idea: ContentIdea) => {
+    const date = idea.postedDate;
+    const next = ideas.map((i) => (i.id === idea.id ? { ...i, stage: "idea" as ContentStage, postedDate: undefined } : i));
+    // the calendar keeps the day only if something else was posted on it
+    const keep = !date || next.some((i) => i.stage === "posted" && i.postedDate === date);
+    saveIdeas(next, keep ? {} : { contentPostedDates: postedDates.filter((d) => d !== date) });
+  };
+  const cycle = (idea: ContentIdea) => {
+    const st = statusOf(idea.stage);
+    if (st === "not_started") updateIdea(idea.id, { stage: "script" });
+    else if (st === "doing") markPosted(idea);
+    else markNotStarted(idea);
+  };
+
   const deleteIdea = (id: string) => {
     if (!confirm("Delete this idea permanently?")) return;
     saveIdeas(ideas.filter((i) => i.id !== id));
@@ -465,15 +487,13 @@ export default function ContentCreationPanel({
 
           {stageFilter === "posted" ? (
             posted.length === 0 ? (
-              <Empty text="Nothing done yet. Tick ✓ on an idea when it's posted." />
+              <Empty text="Nothing done yet. Click an idea's circle until it turns green." />
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {posted.map((i) => (
                   <div key={i.id} style={{ ...card, padding: "10px 14px", display: "flex", alignItems: "center", gap: 10, borderLeft: `4px solid ${accent}` }}>
-                    <button title="Undo: back to queue" style={{ ...iconBtn, color: "#16A34A" }} onClick={() => updateIdea(i.id, { stage: "ready" })}>
-                      <CheckCircle2 size={17} />
-                    </button>
-                    <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: "#78716C", textDecoration: "line-through", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{i.title}</span>
+                    <StatusCircle status="done" name={i.title} onClick={() => cycle(i)} />
+                    <span style={{ flex: 1, minWidth: 0, display: "flex" }}><EditableText value={i.title} onSave={(title) => updateIdea(i.id, { title })} style={{ fontSize: 14, fontWeight: 600, color: "#78716C", textDecoration: "line-through" }} /></span>
                     {i.links[0] && (
                       <a href={i.links[0].url} target="_blank" rel="noreferrer" style={iconBtn} title={i.links[0].url}><Link2 size={14} /></a>
                     )}
@@ -494,7 +514,7 @@ export default function ContentCreationPanel({
                   key={idea.id}
                   idea={idea}
                   position={idx + 1}
-                  isNext={idx === 0 && stageFilter === "all"}
+                  isNext={idea.id === nextUp && stageFilter === "all"}
                   open={openId === idea.id}
                   dragging={dragId === idea.id}
                   dragOver={overId === idea.id && dragId !== idea.id}
@@ -504,6 +524,7 @@ export default function ContentCreationPanel({
                   onDown={() => step(idea.id, 1)}
                   onTop={() => toTop(idea.id)}
                   onPosted={() => markPosted(idea)}
+                  onCycle={() => cycle(idea)}
                   onArchive={() => { updateIdea(idea.id, { stage: "archived" }); setOpenId(null); }}
                   onDelete={() => deleteIdea(idea.id)}
                   dragHandlers={{
@@ -615,6 +636,7 @@ function IdeaRow({
   onDown,
   onTop,
   onPosted,
+  onCycle,
   onArchive,
   onDelete,
   dragHandlers,
@@ -631,11 +653,14 @@ function IdeaRow({
   onDown: () => void;
   onTop: () => void;
   onPosted: () => void;
+  onCycle: () => void;
   onArchive: () => void;
   onDelete: () => void;
   dragHandlers: React.HTMLAttributes<HTMLDivElement> & { draggable: boolean };
 }) {
   const [newLink, setNewLink] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const status = statusOf(idea.stage);
 
   const addLink = () => {
     const u = newLink.trim();
@@ -652,7 +677,7 @@ function IdeaRow({
     <div
       {...dragHandlers}
       // An open card holds text fields; keep it non-draggable so text selection works.
-      draggable={!open}
+      draggable={!open && !renaming}
       style={{
         ...card,
         opacity: dragging ? 0.4 : 1,
@@ -672,29 +697,29 @@ function IdeaRow({
           <GripVertical size={16} />
         </span>
         <span style={{ fontSize: 11, fontWeight: 700, color: "#A8A29E", width: 18, textAlign: "right" }}>{position}</span>
-        <button onClick={onToggle} style={{ flex: 1, minWidth: 0, textAlign: "left", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <StatusCircle status={status} name={idea.title} onClick={onCycle} />
+        <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 8, flexWrap: renaming ? "nowrap" : "wrap" }}>
           {isNext && (
-            <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.6, color: "#B45309", background: "#FEF3C7", padding: "2px 6px", borderRadius: 4 }}>
+            <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.6, color: "#B45309", background: "#FEF3C7", padding: "2px 6px", borderRadius: 4, whiteSpace: "nowrap" }}>
               UP NEXT
             </span>
           )}
-          <span style={{ fontSize: 14, fontWeight: 600, color: "#1C1917", overflow: "hidden", textOverflow: "ellipsis" }}>{idea.title || "Untitled idea"}</span>
+          <EditableText value={idea.title || "Untitled idea"} onSave={(title) => onUpdate({ title })} onEditing={setRenaming} label="Idea title"
+            style={{ fontSize: 14, fontWeight: 600, color: status === "done" ? "#A8A29E" : "#1C1917", textDecoration: status === "done" ? "line-through" : "none" }} />
           {idea.links.length > 0 && (
             <span style={{ fontSize: 11, color: "#A8A29E", display: "inline-flex", alignItems: "center", gap: 3 }}>
               <Link2 size={11} /> {idea.links.length}
             </span>
           )}
-          {!open && idea.hook && (
+          {!open && !renaming && idea.hook && (
             <span style={{ flexBasis: "100%", fontSize: 12, color: "#78716C", fontStyle: "italic", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               “{idea.hook}”
             </span>
           )}
-        </button>
+        </div>
         <StagePill stage={idea.stage} />
-        <button title="Mark done" style={iconBtn} onClick={onPosted}><Circle size={16} /></button>
         <button title="Delete idea" style={{ ...iconBtn, color: "#EF4444", opacity: 0.55 }} onClick={onDelete}><Trash2 size={14} /></button>
-        <button title="Move up" style={iconBtn} onClick={onUp}><ChevronUp size={15} /></button>
-        <button title="Move down" style={iconBtn} onClick={onDown}><ChevronDown size={15} /></button>
+        <button title={open ? "Close details" : "Details, links and stage"} aria-expanded={open} style={iconBtn} onClick={onToggle}>{open ? <ChevronUp size={15} /> : <ChevronDown size={15} />}</button>
       </div>
 
       {/* expanded editor */}
@@ -782,6 +807,8 @@ function IdeaRow({
               <CheckCircle2 size={13} /> Mark posted
             </button>
             <button onClick={onTop} style={pillBtn(false)}><ArrowUpToLine size={13} /> To top</button>
+            <button onClick={onUp} title="Move up" style={pillBtn(false)}><ChevronUp size={13} /> Up</button>
+            <button onClick={onDown} title="Move down" style={pillBtn(false)}><ChevronDown size={13} /> Down</button>
             <div style={{ flex: 1 }} />
             <button onClick={onArchive} style={iconBtn} title="Archive"><Archive size={14} /></button>
             <button onClick={onDelete} style={{ ...iconBtn, color: "#DC2626" }} title="Delete"><Trash2 size={14} /></button>
