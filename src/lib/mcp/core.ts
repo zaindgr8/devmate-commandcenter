@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { AppState, ContentPlatform, ContentStage, DayData, EventCategory, EventItem, Goal, Priority, PriorityStatus, Status, SubTask, TaskChip } from "../types";
 import { applyAssistantActions, type AssistantAction } from "../assistant";
 import { createDayData, getToday, to12h } from "../stateUtils";
+import { rowSince, setPicked } from "../today";
 
 export const KINDS = ["task", "meeting", "event", "priority", "priority_category", "content_idea", "goal", "daily_block", "manager_note", "project", "employee", "resource"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -11,6 +12,7 @@ export interface Fields {
   title?: string; status?: string; date?: string; time?: string; end_time?: string; group?: string; people?: string[];
   location?: string; category?: string; notes?: string; weekly?: boolean; platform?: string; link?: string;
   hook?: string; description?: string; current?: number; target?: number; unit?: string;
+  today?: boolean; subs?: { text: string; status?: string }[];
 }
 
 const uid = (p: string) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -38,11 +40,12 @@ const splitId = (id: string) => { const i = id.indexOf("#"); return i < 0 ? [id,
 
 /* ── reading ─────────────────────────────────────────────────────────────── */
 function dayTasks(d: DayData) {
+  const today = (x: { pickedOn?: string }) => x.pickedOn === d.date || undefined;
   return (d.subTasks || []).filter((t) => !t.isSection).map((t) => ({
-    id: t.id, group: t.employee || undefined, notes: t.notes || undefined,
+    id: t.id, group: t.employee || undefined, notes: t.notes || undefined, waiting_since: rowSince(t),
     ...(t.chips?.length
-      ? { items: t.chips.map((c) => ({ id: `${t.id}#${chipRef(c)}`, text: c.text, status: c.status, subtasks: c.subtasks?.length ? c.subtasks.map((s) => ({ text: s.text, status: s.status })) : undefined })) }
-      : { text: t.text, status: t.status }),
+      ? { items: t.chips.map((c) => ({ id: `${t.id}#${chipRef(c)}`, text: c.text, status: c.status, today: today(c), subtasks: c.subtasks?.length ? c.subtasks.map((s) => ({ text: s.text, status: s.status })) : undefined })) }
+      : { text: t.text, status: t.status, today: today(t) }),
   }));
 }
 const showEvent = (e: EventItem) => ({ id: e.id, title: e.title, category: e.category, time: e.time, location: e.location, date: e.date, weekly: e.recurrence === "weekly" || undefined, status: e.status });
@@ -69,7 +72,7 @@ export function dayView(s: AppState, date: string) {
 export function prioritiesView(s: AppState) {
   return (s.priorityCategories || []).map((c) => ({
     id: c.id, category: c.name,
-    items: (s.priorities || []).filter((p) => p.categoryId === c.id).map((p) => ({ id: p.id, text: p.text, status: pStatus(p.status), notes: p.notes || undefined })),
+    items: (s.priorities || []).filter((p) => p.categoryId === c.id).map((p) => ({ id: p.id, text: p.text, status: pStatus(p.status), subs: p.subs?.map((x) => ({ text: x.text, status: x.status })), notes: p.notes || undefined })),
   }));
 }
 export function contentView(s: AppState, includeDone = false) {
@@ -116,16 +119,16 @@ export function addItem(s: AppState, kind: Kind, f: Fields): { state: AppState; 
     return { state: r.state, message: r.done[0] };
   };
   switch (kind) {
-    case "task": return viaAssistant({ type: "add_task", text: title, group: f.group, date });
+    case "task": return viaAssistant({ type: "add_task", text: title, group: f.group, date, today: f.today });
     case "meeting": return viaAssistant({ type: "add_meeting", title, people: f.people, time: f.time, date });
     case "event": return viaAssistant({ type: "add_event", title, time: f.time, location: f.location, category: f.category && oneOf(f.category, ["Ours", "Others", "Imp"] as const, "category"), weekly: f.weekly, date });
     case "priority": {
       const cat = f.category || f.group;
       if (!cat) throw new Error("category is required for a priority (for example Clients)");
       const r = viaAssistant({ type: "add_priority", text: title, group: cat });
-      if (!f.status && !f.notes) return r;
+      if (!f.status && !f.notes && !f.subs) return r;
       const id = r.state.priorities!.at(-1)!.id;
-      return { state: updateItem(r.state, "priority", id, { status: f.status, notes: f.notes }).state, message: r.message };
+      return { state: updateItem(r.state, "priority", id, { status: f.status, notes: f.notes, subs: f.subs }).state, message: r.message };
     }
     case "content_idea": {
       const r = viaAssistant({ type: "add_content_idea", title, platform: f.platform, link: f.link });
@@ -159,16 +162,16 @@ const TOP_LIST: Partial<Record<Kind, keyof AppState>> = {
   project: "projects", employee: "employees", resource: "projectResources",
 };
 const ALLOWED: Record<Kind, (keyof Fields)[]> = {
-  task: ["title", "status", "date", "group", "notes"],
+  task: ["title", "status", "date", "group", "notes", "today"],
   meeting: ["title", "status", "date", "time", "people"],
   event: ["title", "status", "date", "time", "location", "category", "weekly"],
-  priority: ["title", "status", "category", "notes"],
+  priority: ["title", "status", "category", "notes", "subs"],
   priority_category: ["title"],
   content_idea: ["title", "status", "platform", "link", "hook", "description", "notes", "date"],
   goal: ["title", "current", "target", "unit"],
   daily_block: ["title", "status", "time", "end_time", "date"],
   manager_note: ["title", "status", "notes"],
-  project: ["title"], employee: ["title"], resource: ["title", "link", "category"],
+  project: ["title"], employee: ["title", "status"], resource: ["title", "link", "category"],
 };
 const joined = (chips: TaskChip[]) => chips.map((c) => c.text).join(", ");
 
@@ -194,13 +197,21 @@ export function updateItem(s: AppState, kind: Kind, id: string, raw: Fields): { 
   if (f.title !== undefined && !f.title.trim()) throw new Error("title cannot be empty");
   if (f.date && kind !== "content_idea") checkDate(f.date);
   const title = f.title?.trim();
-  const status = f.status !== undefined && !["priority", "content_idea"].includes(kind) ? oneOf(f.status, STATUSES, "status") : undefined;
+  const status = f.status !== undefined && !["priority", "content_idea", "employee"].includes(kind) ? oneOf(f.status, STATUSES, "status") : undefined;
 
   if (kind === "task") {
     const [taskId, ref] = splitId(id);
     const from = findDay(s, "subTasks", taskId);
     if (!from) throw new Error(`No task with id ${id}`);
     const card = s.days[from].subTasks.find((t) => t.id === taskId)!;
+    if (f.today !== undefined) {
+      if (Object.keys(f).length > 1) throw new Error("Change today on its own, in a separate update");
+      const i = ref ? (card.chips || []).findIndex((c) => chipRef(c) === ref) : card.chips?.length === 1 ? 0 : -1;
+      if (ref && i < 0) throw new Error(`No task with id ${id} (it may have been edited; read the day again)`);
+      if (!ref && (card.chips?.length || 0) > 1) throw new Error("This card has several items: choose one by its own id (card#item)");
+      const name = i < 0 ? card.text : card.chips![i].text;
+      return { state: { ...s, days: { ...s.days, [from]: setPicked(s.days[from], from, taskId, i, f.today) } }, message: f.today ? `“${name}” is in Today` : `“${name}” is back in Later` };
+    }
     const to = f.date || from;
     const group = f.group === undefined ? card.employee : f.group.replace(/^@/, "").trim() || undefined;
     if (ref) {
@@ -289,6 +300,14 @@ export function updateItem(s: AppState, kind: Kind, id: string, raw: Fields): { 
     const patch: Partial<Priority> = { touchedAt: new Date().toISOString() };
     if (title) patch.text = title;
     if (f.notes !== undefined) patch.notes = f.notes || undefined;
+    if (f.subs) {
+      // matched by name, so a sub that is only listed again keeps its id and status
+      const subs = f.subs.filter((x) => x.text.trim()).map((x) => {
+        const had = p.subs?.find((y) => norm(y.text) === norm(x.text));
+        return { id: had?.id || uid("ps"), text: x.text.trim(), status: x.status ? oneOf(x.status, STATUSES, "status") : had?.status || "not_started" as Status };
+      });
+      patch.subs = subs.length ? subs : undefined;
+    }
     if (f.category) {
       let c = (s.priorityCategories || []).find((x) => norm(x.name) === norm(f.category));
       if (!c) { c = { id: uid("pc"), name: f.category.trim(), color: "#2563EB" }; out = { ...out, priorityCategories: [...(s.priorityCategories || []), c] }; }
@@ -326,6 +345,7 @@ export function updateItem(s: AppState, kind: Kind, id: string, raw: Fields): { 
     for (const k of ["current", "target", "unit"] as const) if (f[k] !== undefined) next[k] = f[k];
   } else {
     if (title) next.name = title;
+    if (kind === "employee" && f.status !== undefined) next.inactive = oneOf(f.status, ["active", "inactive"] as const, "status") === "inactive" || undefined;
     if (f.link) next.url = f.link;
     if (f.category) next.category = f.category;
   }

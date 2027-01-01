@@ -1,6 +1,6 @@
 import { AppState, DayData, MainTask } from "./types";
 import { supabase } from "./supabase";
-import { getToday, createDayData, DEFAULT_GOALS, cleanStateOfFatima, createEmptyState, normalizeState } from "./stateUtils";
+import { getToday, createDayData, DEFAULT_GOALS, createEmptyState, normalizeState } from "./stateUtils";
 
 export { getToday, createDayData };
 
@@ -81,41 +81,7 @@ export async function loadState(): Promise<AppState> {
     const parsed = await res.json();
     if (parsed) {
       _rev = typeof parsed._rev === "number" ? parsed._rev : 0;
-      const td = getToday();
-      if (!parsed.days[td]) {
-        parsed.days[td] = createDayData(td);
-      }
-      parsed.currentDate = td;
-      // Only seed defaults if no goals have been saved yet; otherwise preserve all user edits
-      if (!parsed.goals || parsed.goals.length === 0) {
-        parsed.goals = [...DEFAULT_GOALS];
-      }
-      if (!parsed.categoryLabels) {
-        parsed.categoryLabels = { Mandatory: "Mandatory", Company: "Company Tasks", Misc: "Misc" };
-      }
-      if (!parsed.appTrackers) {
-        parsed.appTrackers = [];
-      }
-      if (!parsed.projectResources) {
-        parsed.projectResources = [];
-      }
-      if (!parsed.contentPostedDates) {
-        parsed.contentPostedDates = [];
-      }
-      if (!parsed.projects) {
-        parsed.projects = [];
-      }
-      if (!parsed.employees) {
-        parsed.employees = [];
-      }
-      if (!parsed.recurringEvents) {
-        parsed.recurringEvents = [];
-      }
-      if (!parsed.priorities) {
-        parsed.priorities = [];
-      }
-      if (!parsed.priorityCategories) parsed.priorityCategories = [];
-      return cleanStateOfFatima(parsed);
+      return normalizeState(parsed as AppState);
     }
   } catch(err) {
     // Network failure: same rule as above, never let the cached copy overwrite the server.
@@ -129,41 +95,7 @@ export async function loadState(): Promise<AppState> {
      const raw = localStorage.getItem(STORAGE_KEY);
      if (raw) {
        const parsed = JSON.parse(raw) as AppState;
-       const td = getToday();
-       if (!parsed.days[td]) {
-         parsed.days[td] = createDayData(td);
-       }
-       parsed.currentDate = td;
-       // Only seed defaults if no goals have been saved yet; otherwise preserve all user edits
-       if (!parsed.goals || parsed.goals.length === 0) {
-         parsed.goals = [...DEFAULT_GOALS];
-       }
-       if (!parsed.categoryLabels) {
-         parsed.categoryLabels = { Mandatory: "Mandatory", Company: "Company Tasks", Misc: "Misc" };
-       }
-       if (!parsed.appTrackers) {
-         parsed.appTrackers = [];
-       }
-       if (!parsed.projectResources) {
-         parsed.projectResources = [];
-       }
-       if (!parsed.contentPostedDates) {
-         parsed.contentPostedDates = [];
-       }
-       if (!parsed.projects) {
-         parsed.projects = [];
-       }
-       if (!parsed.employees) {
-         parsed.employees = [];
-       }
-       if (!parsed.recurringEvents) {
-         parsed.recurringEvents = [];
-       }
-       if (!parsed.priorities) {
-         parsed.priorities = [];
-       }
-       if (!parsed.priorityCategories) parsed.priorityCategories = [];
-       const cleaned = cleanStateOfFatima(parsed);
+       const cleaned = normalizeState(parsed);
        saveState(cleaned);
        return cleaned;
      }

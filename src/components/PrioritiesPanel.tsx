@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Flag, GripVertical, Plus, Trash2 , StickyNote, X } from "lucide-react";
+import { ChevronDown, ChevronRight, GripVertical, Plus, Trash2 , StickyNote, X } from "lucide-react";
 import { Priority, PriorityCategory, PriorityStatus } from "@/lib/types";
+import { SubsList, SubsToggle } from "./PrioritySubs";
 
 /* ─────────────────────────────────────────────────────────────────────────────
    Priorities: Category > Item (e.g. Clients > Yahya, Diva)
@@ -56,7 +57,7 @@ function daysSince(iso?: string) {
 export default function PrioritiesPanel({ priorities, categories, cardStyle, inputStyle, onChange }: Props) {
   const [open, setOpen] = useState(true);
   const [filter, setFilterState] = useState<Filter>(() => {
-    try { const v = localStorage.getItem(VIEW_KEY) as Filter | null; if (v && ["top", "all", "not_started", "pending"].includes(v)) return v; } catch {}
+    try { const v = localStorage.getItem(VIEW_KEY) as Filter | null; if (v && ["top", "all"].includes(v)) return v; } catch {}
     return "all";
   });
   const setFilter = (f: Filter) => { setFilterState(f); try { localStorage.setItem(VIEW_KEY, f); } catch {} };
@@ -75,6 +76,9 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
   // item edit
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  const [openSubs, setOpenSubs] = useState<Record<string, boolean>>({});
+  const [typing, setTyping] = useState(false); // no dragging while a text field is in use
+  const toggleSubs = (id: string) => setOpenSubs((m) => ({ ...m, [id]: !m[id] }));
   const [noteId, setNoteId] = useState<string | null>(null);
   const noteItem = noteId ? priorities.find((p) => p.id === noteId) : undefined;
 
@@ -98,7 +102,6 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
     .sort((a, b) => (a.p.topRank ?? 1e9) - (b.p.topRank ?? 1e9) || a.i - b.i)
     .map(({ p }) => p);
   const catById = useMemo(() => Object.fromEntries(categories.map((c) => [c.id, c])), [categories]);
-  const staleCount = listed.filter((p) => statusOf(p) !== "done" && (daysSince(p.touchedAt) ?? 0) >= STALE_DAYS).length;
 
   const visible = (p: Priority) => {
     const s = statusOf(p);
@@ -261,19 +264,13 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
   const iconBtn: React.CSSProperties = { background: "none", border: "none", cursor: "pointer", padding: 2, borderRadius: 4, display: "flex", alignItems: "center", color: "#A8A29E" };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 10, borderTop: "1px solid #E7E5E4", paddingTop: 18, marginTop: 16 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 10, }}>
       {/* ── Header ── */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div onClick={() => setOpen(!open)} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}>
           <span style={{ color: "#78716C", display: "flex" }}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
-          <Flag size={13} color="#2563EB" />
-          <h3 style={{ fontSize: 10, fontWeight: 800, textTransform: "uppercase", letterSpacing: 1.2, color: "#78716C", margin: 0 }}>Priorities</h3>
-          <span style={{ fontSize: 10, fontWeight: 700, padding: "1px 6px", borderRadius: 10, background: "#EFF6FF", color: "#2563EB" }} title="Open items">{openCount}</span>
-          {staleCount > 0 && (
-            <span style={{ fontSize: 10, fontWeight: 700, padding: "1px 6px", borderRadius: 10, background: "#FFFBEB", color: "#B45309" }} title={`${staleCount} open item(s) untouched for ${STALE_DAYS}+ days`}>
-              {staleCount} stale
-            </span>
-          )}
+          <h3 style={{ fontFamily: "'Fraunces', serif", fontSize: 17, fontWeight: 600, color: "#1C1917", margin: 0 }}>Priorities</h3>
+          <span style={{ fontSize: 13, color: "#78716C" }} title="Open items">{openCount}</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button onClick={() => { setOpen(true); window.setTimeout(() => newCatRef.current?.focus(), 50); }} style={{ ...iconBtn, color: "#2563EB", fontSize: 11, fontWeight: 700, gap: 2 }} title="New category">
@@ -289,8 +286,6 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
             <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center" }}>
               <button style={chip(filter === "top", "#DC2626")} onClick={() => setFilter("top")}>★ Top {countOf("top")}</button>
               <button style={chip(filter === "all")} onClick={() => setFilter("all")}>All {openCount}</button>
-              <button style={chip(filter === "not_started", "#78716C")} onClick={() => setFilter("not_started")}>Not started {countOf("not_started")}</button>
-              <button style={chip(filter === "pending", "#D97706")} onClick={() => setFilter("pending")}>Pending {countOf("pending")}</button>
             </div>
           )}
 
@@ -307,7 +302,7 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
                 return (
                   <div
                     key={p.id}
-                    draggable
+                    draggable={!typing}
                     onDragStart={(e) => { setDragItem(p.id); e.dataTransfer.effectAllowed = "move"; }}
                     onDragOver={(e) => { e.preventDefault(); setDropTarget("top:" + p.id); }}
                     onDrop={(e) => { e.preventDefault(); dropOnTop(p.id); endDrag(); }}
@@ -315,13 +310,14 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
                     className="prio-item"
                     style={{
                       ...cardStyle, padding: "7px 8px", borderRadius: 8, boxShadow: "none",
-                      display: "flex", alignItems: "center", gap: 7, cursor: "grab",
+                      cursor: "grab",
                       border: undefined, borderRight: SIDE, borderBottom: SIDE,
                       borderLeft: `3px solid ${cat?.color || "#DC2626"}`,
                       opacity: dragItem === p.id ? 0.4 : 1,
                       borderTop: isDropItem ? "2px solid #DC2626" : SIDE,
                     }}
                   >
+                    <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                     <span style={{ fontSize: 11, fontWeight: 800, color: "#DC2626", width: 14, textAlign: "right", flexShrink: 0 }}>{index + 1}</span>
                     <button
                       onClick={() => updateItem(p.id, { status: isDone ? "not_started" : "done" })}
@@ -335,12 +331,15 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
                     >
                       {p.text}
                     </span>
+                    <SubsToggle item={p} open={!!openSubs[p.id]} onToggle={() => toggleSubs(p.id)} />
                     {p.notes?.trim() && <StickyNote size={11} color="#A8A29E" style={{ flexShrink: 0 }} />}
                     {cat && (
                       <span style={{ fontSize: 9, fontWeight: 700, padding: "1px 6px", borderRadius: 6, background: cat.color + "14", color: cat.color, flexShrink: 0, maxWidth: 80, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {cat.name}
                       </span>
                     )}
+                    </div>
+                    {openSubs[p.id] && <SubsList item={p} onTyping={setTyping} onChange={(subs) => updateItem(p.id, { subs })} />}
                   </div>
                 );
               })}
@@ -430,7 +429,7 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
                         return (
                           <div
                             key={p.id}
-                            draggable={!isEditing}
+                            draggable={!isEditing && !typing}
                             onDragStart={(e) => { e.stopPropagation(); setDragItem(p.id); e.dataTransfer.effectAllowed = "move"; }}
                             onDragOver={(e) => { if (!dragItem) return; e.preventDefault(); e.stopPropagation(); setDropTarget("item:" + p.id); }}
                             onDrop={(e) => { e.preventDefault(); e.stopPropagation(); dropItemOnItem(p.id); endDrag(); }}
@@ -487,6 +486,7 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
                                 </span>
                               )}
 
+                              <SubsToggle item={p} open={!!openSubs[p.id]} onToggle={() => toggleSubs(p.id)} />
                               {p.notes?.trim() && (
                                 <span title="Has notes" style={{ display: "flex", flexShrink: 0 }}><StickyNote size={11} color="#A8A29E" /></span>
                               )}
@@ -505,7 +505,7 @@ export default function PrioritiesPanel({ priorities, categories, cardStyle, inp
                                 <Trash2 size={11} />
                               </button>
                             </div>
-
+                            {openSubs[p.id] && <SubsList item={p} onTyping={setTyping} onChange={(subs) => updateItem(p.id, { subs })} />}
                           </div>
                         );
                       })}

@@ -1,7 +1,8 @@
 /* Loading and saving for the MCP tools. Always works as the signed-in user, never as an admin. */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AppState } from "../types";
-import { normalizeState } from "../stateUtils";
+import { getToday, normalizeState } from "../stateUtils";
+import { logGoals } from "../progress";
 
 const ROW = 1;
 // Holds the state from before the last AI change, so undo works even when each request runs on a different machine.
@@ -44,7 +45,7 @@ export function createStore(getDb: () => Promise<SupabaseClient>) {
         const { state, rev } = await read(db);
         const before = structuredClone(state);
         const out = edit(state);
-        const saved = await write(db, out.state, rev);
+        const saved = await write(db, { ...out.state, goals: logGoals(before.goals, out.state.goals, getToday()) }, rev);
         if (saved === null) continue;
         // If this fails the change is still saved; undo then refuses, because the revision won't match.
         const { error } = await db.from("app_state").upsert({ id: UNDO_ROW, state: { before, rev: saved } });

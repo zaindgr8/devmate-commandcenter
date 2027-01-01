@@ -27,6 +27,7 @@ export interface TaskChip {
   text: string;
   status: Status;
   subtasks?: SubTaskItem[];
+  pickedOn?: string; // YYYY-MM-DD it was picked for Today; any other day it is in Later
 }
 
 export interface SubTask {
@@ -38,6 +39,8 @@ export interface SubTask {
   chips?: TaskChip[];
   isSection?: boolean; // when true, renders as a named category heading, not a task
   notes?: string;
+  pickedOn?: string; // same as TaskChip.pickedOn, for a task without chips
+  since?: string; // first day (YYYY-MM-DD) this card was on the list, kept when it is carried over
 }
 
 export interface Goal {
@@ -47,6 +50,7 @@ export interface Goal {
   current: number;
   unit: string;
   color: string;
+  log?: { date: string; value: number }[]; // value on each day it changed
 }
 
 // "active" / "waiting" are legacy values (read as not_started / pending)
@@ -66,6 +70,7 @@ export interface Priority {
   status?: PriorityStatus;   // undefined → "not_started"; only ever changed by the user
   topRank?: number;          // position in the combined Top list
   doneAt?: string;           // local YYYY-MM-DD it was marked Done; deleted once that day is over
+  subs?: SubTaskItem[];      // sub-categories listed under the item
   notes?: string;            // free-form notes, edited in the double-click modal
   touchedAt?: string;        // ISO timestamp of last change, drives the staleness badge
 }
@@ -146,6 +151,7 @@ export interface Project {
 export interface Employee {
   id: string;
   name: string;
+  inactive?: boolean; // kept for old tasks, but no longer offered when assigning
 }
 
 export type ContentPlatform = "Instagram" | "YouTube" | "TikTok" | "LinkedIn" | "X" | "Other";
@@ -189,6 +195,7 @@ export interface ContentCreator {
 export interface AppState {
   _rev?: number; // server-side revision, used to stop stale tabs/devices overwriting newer saves
   currentDate: string;
+  rolledTo?: string; // last day unfinished tasks were brought forward to (see lib/today.ts)
   days: Record<string, DayData>;
   goals: Goal[];
   priorities?: Priority[];
