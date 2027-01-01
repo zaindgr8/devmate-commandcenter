@@ -25,7 +25,6 @@ const fields = {
   target: z.number().optional().describe("goal target"),
   unit: z.string().optional(),
   subs: z.array(z.object({ text: z.string(), status: z.string().optional().describe("not_started, doing, done") })).optional().describe("priority only: the full list of sub categories under it. Send every one that should stay"),
-  today: z.boolean().optional().describe("task only: true puts it in Today (at most 3 open), false sends it back to Later. In update_item, send it alone"),
 };
 const text = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v) }] });
 const READ = { readOnlyHint: true, openWorldHint: false };
@@ -36,7 +35,6 @@ export function createMcpServer(store: Store): McpServer {
       "The user's personal Command Center: daily tasks, meetings, events, priorities (Category > item > sub categories), content ideas and goals. " +
       "Call get_dashboard first: it gives today's date and the ids that update_item and delete_item need. " +
       "Dates are YYYY-MM-DD; show times in 12-hour form (3:00 PM). Task groups are written @Name. " +
-      "Tasks marked today:true are the user's Today list (at most 3 open); every other open task is in Later. Put a task in Today only when the user asks. " +
       "Only change priority statuses when the user asks. Delete only what the user asked to delete.",
   });
 

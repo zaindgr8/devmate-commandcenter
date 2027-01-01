@@ -1,6 +1,6 @@
 /* Numbers for the Progress page, read from what is already saved. */
 import type { AppState, DayData, Goal } from "./types";
-import { daysWaiting } from "./today";
+import { daysWaiting } from "./carry";
 
 export function shift(date: string, n: number): string {
   const d = new Date(date + "T12:00:00Z");

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { AppState, ContentPlatform, ContentStage, DayData, EventCategory, EventItem, Goal, Priority, PriorityStatus, Status, SubTask, TaskChip } from "../types";
 import { applyAssistantActions, type AssistantAction } from "../assistant";
 import { createDayData, getToday, to12h } from "../stateUtils";
-import { rowSince, setPicked } from "../today";
+import { rowSince } from "../carry";
 
 export const KINDS = ["task", "meeting", "event", "priority", "priority_category", "content_idea", "goal", "daily_block", "manager_note", "project", "employee", "resource"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -12,7 +12,7 @@ export interface Fields {
   title?: string; status?: string; date?: string; time?: string; end_time?: string; group?: string; people?: string[];
   location?: string; category?: string; notes?: string; weekly?: boolean; platform?: string; link?: string;
   hook?: string; description?: string; current?: number; target?: number; unit?: string;
-  today?: boolean; subs?: { text: string; status?: string }[];
+  subs?: { text: string; status?: string }[];
 }
 
 const uid = (p: string) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -40,12 +40,11 @@ const splitId = (id: string) => { const i = id.indexOf("#"); return i < 0 ? [id,
 
 /* ── reading ─────────────────────────────────────────────────────────────── */
 function dayTasks(d: DayData) {
-  const today = (x: { pickedOn?: string }) => x.pickedOn === d.date || undefined;
   return (d.subTasks || []).filter((t) => !t.isSection).map((t) => ({
     id: t.id, group: t.employee || undefined, notes: t.notes || undefined, waiting_since: rowSince(t),
     ...(t.chips?.length
-      ? { items: t.chips.map((c) => ({ id: `${t.id}#${chipRef(c)}`, text: c.text, status: c.status, today: today(c), subtasks: c.subtasks?.length ? c.subtasks.map((s) => ({ text: s.text, status: s.status })) : undefined })) }
-      : { text: t.text, status: t.status, today: today(t) }),
+      ? { items: t.chips.map((c) => ({ id: `${t.id}#${chipRef(c)}`, text: c.text, status: c.status, subtasks: c.subtasks?.length ? c.subtasks.map((s) => ({ text: s.text, status: s.status })) : undefined })) }
+      : { text: t.text, status: t.status }),
   }));
 }
 const showEvent = (e: EventItem) => ({ id: e.id, title: e.title, category: e.category, time: e.time, location: e.location, date: e.date, weekly: e.recurrence === "weekly" || undefined, status: e.status });
@@ -119,7 +118,7 @@ export function addItem(s: AppState, kind: Kind, f: Fields): { state: AppState; 
     return { state: r.state, message: r.done[0] };
   };
   switch (kind) {
-    case "task": return viaAssistant({ type: "add_task", text: title, group: f.group, date, today: f.today });
+    case "task": return viaAssistant({ type: "add_task", text: title, group: f.group, date });
     case "meeting": return viaAssistant({ type: "add_meeting", title, people: f.people, time: f.time, date });
     case "event": return viaAssistant({ type: "add_event", title, time: f.time, location: f.location, category: f.category && oneOf(f.category, ["Ours", "Others", "Imp"] as const, "category"), weekly: f.weekly, date });
     case "priority": {
@@ -162,7 +161,7 @@ const TOP_LIST: Partial<Record<Kind, keyof AppState>> = {
   project: "projects", employee: "employees", resource: "projectResources",
 };
 const ALLOWED: Record<Kind, (keyof Fields)[]> = {
-  task: ["title", "status", "date", "group", "notes", "today"],
+  task: ["title", "status", "date", "group", "notes"],
   meeting: ["title", "status", "date", "time", "people"],
   event: ["title", "status", "date", "time", "location", "category", "weekly"],
   priority: ["title", "status", "category", "notes", "subs"],
@@ -204,14 +203,6 @@ export function updateItem(s: AppState, kind: Kind, id: string, raw: Fields): { 
     const from = findDay(s, "subTasks", taskId);
     if (!from) throw new Error(`No task with id ${id}`);
     const card = s.days[from].subTasks.find((t) => t.id === taskId)!;
-    if (f.today !== undefined) {
-      if (Object.keys(f).length > 1) throw new Error("Change today on its own, in a separate update");
-      const i = ref ? (card.chips || []).findIndex((c) => chipRef(c) === ref) : card.chips?.length === 1 ? 0 : -1;
-      if (ref && i < 0) throw new Error(`No task with id ${id} (it may have been edited; read the day again)`);
-      if (!ref && (card.chips?.length || 0) > 1) throw new Error("This card has several items: choose one by its own id (card#item)");
-      const name = i < 0 ? card.text : card.chips![i].text;
-      return { state: { ...s, days: { ...s.days, [from]: setPicked(s.days[from], from, taskId, i, f.today) } }, message: f.today ? `“${name}” is in Today` : `“${name}” is back in Later` };
-    }
     const to = f.date || from;
     const group = f.group === undefined ? card.employee : f.group.replace(/^@/, "").trim() || undefined;
     if (ref) {

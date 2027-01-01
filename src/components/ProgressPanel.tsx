@@ -1,6 +1,6 @@
 "use client";
 import { finishedOn, finishedPerDay, goalChange, longestWaiting, shift } from "@/lib/progress";
-import { OLD_AFTER_DAYS } from "@/lib/today";
+import { OLD_AFTER_DAYS } from "@/lib/carry";
 import { getToday } from "@/lib/stateUtils";
 import type { AppState } from "@/lib/types";
 
